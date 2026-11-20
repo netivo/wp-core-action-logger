@@ -40,6 +40,28 @@ final class UserListenerTest extends ListenerTestCase {
 		self::assertSame( [ 'type' => 'user', 'id' => 12, 'title' => 'anna' ], $event['entity'] );
 		self::assertSame( [ 'customer' ], $event['metadata']['roles'] );
 		self::assertSame( 1, $event['actor']['id'] );
+		self::assertSame( 'info', $event['severity'] );
+	}
+
+	public function test_admin_account_creation_is_critical(): void {
+		Functions\when( 'get_userdata' )->justReturn( self::user( [ 'roles' => [ 'administrator' ] ] ) );
+
+		$this->fire( 'user_register', 12, [ 'role' => 'administrator' ] );
+
+		$event = $this->last();
+		self::assertSame( 'user_created', $event['action'] );
+		self::assertSame( 'critical', $event['severity'] );
+		self::assertSame( [ 'administrator' ], $event['metadata']['roles'] );
+	}
+
+	public function test_account_creation_uses_requested_role_when_loaded_roles_are_stale(): void {
+		Functions\when( 'get_userdata' )->justReturn( self::user( [ 'roles' => [] ] ) );
+
+		$this->fire( 'user_register', 12, [ 'role' => 'administrator' ] );
+
+		$event = $this->last();
+		self::assertSame( 'critical', $event['severity'] );
+		self::assertSame( [ 'administrator' ], $event['metadata']['roles'] );
 	}
 
 	public function test_logs_profile_changes_and_masks_password(): void {
