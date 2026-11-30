@@ -13,6 +13,7 @@ use Netivo\Module\ActionLogger\Transport\ErrorQueue;
 use Netivo\Module\ActionLogger\Transport\EventSink;
 use Netivo\Module\ActionLogger\Transport\Queue;
 use Netivo\Module\ActionLogger\Transport\QueueWorker;
+use Netivo\Module\ActionLogger\Vitals\RemoteConfig;
 use wpdb;
 
 final class ModuleTest extends TestCase {
@@ -55,6 +56,10 @@ final class ModuleTest extends TestCase {
 		// cron hook; only the audit worker's exact scheduling is asserted here.
 		Functions\when( 'wp_next_scheduled' )->justReturn( false );
 		Functions\when( 'wp_schedule_event' )->justReturn( true );
+		Functions\when( 'wp_normalize_path' )->returnArg();
+		Functions\when( 'untrailingslashit' )->alias( static fn ( string $value ): string => rtrim( $value, '/\\' ) );
+		Functions\when( 'content_url' )->alias( static fn ( string $path = '' ): string => 'https://shop.example/wp-content' . $path );
+		Functions\when( 'site_url' )->alias( static fn ( string $path = '' ): string => 'https://shop.example' . $path );
 		// RuntimeInterceptor::register() installs a real exception handler for the
 		// request's lifetime; stub it so this test doesn't leak that global state.
 		Functions\when( 'set_exception_handler' )->justReturn( null );
@@ -81,6 +86,8 @@ final class ModuleTest extends TestCase {
 		self::assertNotNull( $module->dispatcher() );
 		self::assertNotNull( $module->error_dispatcher() );
 		self::assertSame( 1, $module->registered );
+		self::assertNotFalse( has_action( RemoteConfig::HOOK ) );
+		self::assertNotFalse( has_action( 'wp_enqueue_scripts' ) );
 	}
 
 	public function test_inactive_module_captures_nothing_and_unschedules_worker(): void {
@@ -101,6 +108,7 @@ final class ModuleTest extends TestCase {
 		self::assertNull( $module->dispatcher() );
 		self::assertFalse( $module->config()?->is_active() );
 		self::assertContains( QueueWorker::HOOK, $cleared );
+		self::assertContains( RemoteConfig::HOOK, $cleared );
 	}
 
 	public function test_boot_runs_once_and_never_throws(): void {

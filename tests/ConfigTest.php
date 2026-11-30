@@ -133,6 +133,48 @@ final class ConfigTest extends TestCase {
 		self::assertSame( '', Config::from_array( [] )->masked_key() );
 	}
 
+	public function test_vitals_defaults_measure_everyone_but_administrators(): void {
+		$config = Config::from_array( [] );
+
+		self::assertTrue( $config->vitals_enabled() );
+		self::assertNull( $config->vitals_sample_rate() );
+		self::assertSame( 'manage_options', $config->vitals_exclude_capability() );
+		self::assertSame( 'https://logger.example/api/v1/ingest/vitals', Config::from_array( [ 'api_url' => 'https://logger.example' ] )->vitals_endpoint() );
+		self::assertSame( 'https://logger.example/api/v1/ingest/vitals-config', Config::from_array( [ 'api_url' => 'https://logger.example/api/v1' ] )->vitals_config_endpoint() );
+	}
+
+	public function test_vitals_values_are_normalized(): void {
+		$config = Config::from_array(
+			[
+				'vitals_enabled'            => 'false',
+				'vitals_sample_rate'        => '2.5',
+				'vitals_exclude_capability' => 'None',
+			]
+		);
+
+		self::assertFalse( $config->vitals_enabled() );
+		self::assertSame( 1.0, $config->vitals_sample_rate() );
+		self::assertSame( '', $config->vitals_exclude_capability() );
+		self::assertSame( 0.25, Config::from_array( [ 'vitals_sample_rate' => 0.25 ] )->vitals_sample_rate() );
+		self::assertNull( Config::from_array( [ 'vitals_sample_rate' => 'abc' ] )->vitals_sample_rate() );
+	}
+
+	public function test_vitals_settings_come_from_the_theme_configuration(): void {
+		$this->register_theme(
+			[
+				'action_logger' => [
+					'vitals_sample_rate'        => 0.5,
+					'vitals_exclude_capability' => 'edit_posts',
+				],
+			]
+		);
+
+		$config = Config::load();
+
+		self::assertSame( 0.5, $config->vitals_sample_rate() );
+		self::assertSame( 'edit_posts', $config->vitals_exclude_capability() );
+	}
+
 	/**
 	 * Registers a fake Netivo theme instance exposing the given configuration.
 	 *

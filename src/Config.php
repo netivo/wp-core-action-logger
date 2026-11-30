@@ -43,6 +43,12 @@ final class Config {
 	public const DEFAULT_TIMEOUT = 3;
 
 	/**
+	 * Logged-in users with this capability are not measured by the Web Vitals
+	 * collector (administrators skew real-user data; customers are kept).
+	 */
+	public const DEFAULT_VITALS_EXCLUDE_CAPABILITY = 'manage_options';
+
+	/**
 	 * Site token format issued by the dashboard.
 	 */
 	private const KEY_PATTERN = '/^nt_live_[0-9a-f]{32}$/';
@@ -57,6 +63,9 @@ final class Config {
 		'delivery'        => 'NETIVO_ACTION_LOGGER_DELIVERY',
 		'timeout'         => 'NETIVO_ACTION_LOGGER_TIMEOUT',
 		'trusted_proxies' => 'NETIVO_ACTION_LOGGER_TRUSTED_PROXIES',
+		'vitals_enabled'            => 'NETIVO_ACTION_LOGGER_VITALS_ENABLED',
+		'vitals_sample_rate'        => 'NETIVO_ACTION_LOGGER_VITALS_SAMPLE_RATE',
+		'vitals_exclude_capability' => 'NETIVO_ACTION_LOGGER_VITALS_EXCLUDE_CAPABILITY',
 	];
 
 	/**
@@ -77,6 +86,9 @@ final class Config {
 	 * @param string   $delivery        One of the DELIVERY_* constants.
 	 * @param int      $timeout         Total HTTP timeout in seconds.
 	 * @param string[] $trusted_proxies Proxy IPs whose X-Forwarded-For header is trusted.
+	 * @param bool       $vitals_enabled            Whether the Web Vitals collector may load on front-end pages.
+	 * @param float|null $vitals_sample_rate        Local sample rate (0-1); null defers to the dashboard value.
+	 * @param string     $vitals_exclude_capability Capability whose logged-in holders are not measured ('' = measure everyone).
 	 */
 	public function __construct(
 		private readonly string $api_url,
@@ -84,7 +96,10 @@ final class Config {
 		private readonly bool $enabled,
 		private readonly string $delivery,
 		private readonly int $timeout,
-		private readonly array $trusted_proxies
+		private readonly array $trusted_proxies,
+		private readonly bool $vitals_enabled = true,
+		private readonly ?float $vitals_sample_rate = null,
+		private readonly string $vitals_exclude_capability = self::DEFAULT_VITALS_EXCLUDE_CAPABILITY
 	) {
 	}
 
@@ -140,8 +155,42 @@ final class Config {
 			self::to_bool( $values['enabled'] ),
 			$delivery,
 			max( 1, min( 10, $timeout ) ),
-			$proxies
+			$proxies,
+			self::to_bool( $values['vitals_enabled'] ?? true ),
+			self::to_rate( $values['vitals_sample_rate'] ?? null ),
+			self::to_capability( $values['vitals_exclude_capability'] ?? self::DEFAULT_VITALS_EXCLUDE_CAPABILITY )
 		);
+	}
+
+	/**
+	 * Normalizes a sample rate to 0-1; null when unset or not numeric.
+	 *
+	 * @param mixed $value Raw value (float, int or numeric string).
+	 *
+	 * @return float|null
+	 */
+	private static function to_rate( mixed $value ): ?float {
+		if ( ! is_numeric( $value ) ) {
+			return null;
+		}
+
+		return max( 0.0, min( 1.0, (float) $value ) );
+	}
+
+	/**
+	 * Normalizes the excluded capability; `none` (or an empty value) measures everyone.
+	 *
+	 * @param mixed $value Raw value.
+	 *
+	 * @return string
+	 */
+	private static function to_capability( mixed $value ): string {
+		if ( ! is_string( $value ) ) {
+			return self::DEFAULT_VITALS_EXCLUDE_CAPABILITY;
+		}
+		$value = trim( $value );
+
+		return 'none' === strtolower( $value ) ? '' : $value;
 	}
 
 	/**
@@ -157,6 +206,9 @@ final class Config {
 			'delivery'        => self::DELIVERY_SHUTDOWN,
 			'timeout'         => self::DEFAULT_TIMEOUT,
 			'trusted_proxies' => [],
+			'vitals_enabled'            => true,
+			'vitals_sample_rate'        => null,
+			'vitals_exclude_capability' => self::DEFAULT_VITALS_EXCLUDE_CAPABILITY,
 		];
 	}
 
@@ -344,6 +396,51 @@ final class Config {
 	 */
 	public function errors_endpoint(): string {
 		return $this->endpoint() . '/errors';
+	}
+
+	/**
+	 * Full URL of the public Web Vitals beacon endpoint browsers post to.
+	 *
+	 * @return string
+	 */
+	public function vitals_endpoint(): string {
+		return $this->endpoint() . '/vitals';
+	}
+
+	/**
+	 * Full URL of the endpoint returning the site's Web Vitals settings and public key.
+	 *
+	 * @return string
+	 */
+	public function vitals_config_endpoint(): string {
+		return $this->endpoint() . '/vitals-config';
+	}
+
+	/**
+	 * Whether the Web Vitals collector may load (the dashboard can still disable it).
+	 *
+	 * @return bool
+	 */
+	public function vitals_enabled(): bool {
+		return $this->vitals_enabled;
+	}
+
+	/**
+	 * Local sample-rate override (0-1), or null to use the dashboard value.
+	 *
+	 * @return float|null
+	 */
+	public function vitals_sample_rate(): ?float {
+		return $this->vitals_sample_rate;
+	}
+
+	/**
+	 * Capability whose logged-in holders are not measured; '' measures everyone.
+	 *
+	 * @return string
+	 */
+	public function vitals_exclude_capability(): string {
+		return $this->vitals_exclude_capability;
 	}
 
 	/**

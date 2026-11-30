@@ -32,5 +32,25 @@ if ( ! class_exists( 'WP_CLI', false ) ) {
 		 */
 		public static function success( string $message ): void {
 		}
+
+		/**
+		 * Prints a plain message.
+		 *
+		 * @param string $message Message.
+		 *
+		 * @return void
+		 */
+		public static function log( string $message ): void {
+		}
+
+		/**
+		 * Prints a warning.
+		 *
+		 * @param string $message Message.
+		 *
+		 * @return void
+		 */
+		public static function warning( string $message ): void {
+		}
 	}
 }

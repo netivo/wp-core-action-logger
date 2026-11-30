@@ -29,6 +29,10 @@ use Netivo\Module\ActionLogger\Transport\EventSink;
 use Netivo\Module\ActionLogger\Transport\Queue;
 use Netivo\Module\ActionLogger\Transport\QueueWorker;
 use Netivo\Module\ActionLogger\Transport\Status;
+use Netivo\Module\ActionLogger\Cli\VitalsCommand;
+use Netivo\Module\ActionLogger\Vitals\AssetUrl;
+use Netivo\Module\ActionLogger\Vitals\Collector as VitalsCollector;
+use Netivo\Module\ActionLogger\Vitals\RemoteConfig as VitalsRemoteConfig;
 use Throwable;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -129,6 +133,13 @@ class Module {
 	private ?ErrorCollector $error_collector = null;
 
 	/**
+	 * Cached Web Vitals settings from the dashboard, refreshed by WP-Cron.
+	 *
+	 * @var VitalsRemoteConfig|null
+	 */
+	private ?VitalsRemoteConfig $vitals_remote = null;
+
+	/**
 	 * Module constructor.
 	 *
 	 * @param Config|null $config Configuration to use instead of resolving it (mainly for tests).
@@ -179,6 +190,8 @@ class Module {
 			$this->error_queue->install();
 			$this->error_worker->register();
 			$this->error_collector->register();
+			$this->vitals_remote = new VitalsRemoteConfig( $this->client );
+			$this->vitals_remote->register();
 
 			$this->boot_cli();
 
@@ -186,6 +199,7 @@ class Module {
 				$this->worker->unschedule();
 				$this->error_worker->unschedule();
 				$this->error_collector->unschedule();
+				$this->boot_vitals( $config );
 				$this->boot_admin();
 
 				return;
@@ -195,7 +209,7 @@ class Module {
 			$this->error_worker->schedule();
 			$this->error_collector->schedule();
 
-			$this->dispatcher       = new Dispatcher( $config, $this->queue, $this->client, $this->status );
+			$this->dispatcher      = new Dispatcher( $config, $this->queue, $this->client, $this->status );
 			$this->error_dispatcher = new ErrorDispatcher( $config, $this->error_queue, $this->client, $this->status );
 
 			foreach ( $this->listeners( $this->dispatcher, $config ) as $listener ) {
@@ -204,6 +218,7 @@ class Module {
 
 			( new RuntimeInterceptor( $this->error_dispatcher ) )->register();
 
+			$this->boot_vitals( $config );
 			$this->boot_admin();
 		} catch ( Throwable $e ) {
 			// The host site must never break because of audit logging.
@@ -247,6 +262,48 @@ class Module {
 		}
 
 		( new ErrorLogCommand( $this->error_collector ) )->register();
+		if ( null !== $this->vitals_remote ) {
+			( new VitalsCommand( $this->vitals_remote ) )->register();
+		}
+	}
+
+	/**
+	 * Schedules the settings refresh and loads the front-end collector, or
+	 * unschedules it when the module or the collector is switched off. Runs
+	 * after the audit listeners and in its own guard, so a failure here never
+	 * stops audit logging.
+	 *
+	 * @param Config $config Module configuration.
+	 *
+	 * @return void
+	 */
+	protected function boot_vitals( Config $config ): void {
+		if ( null === $this->vitals_remote ) {
+			return;
+		}
+
+		try {
+			if ( ! $config->is_active() || ! $config->vitals_enabled() ) {
+				$this->vitals_remote->unschedule();
+
+				return;
+			}
+
+			$this->vitals_remote->schedule();
+			( new VitalsCollector( $config, $this->vitals_remote, $this->vitals_script_url() ) )->register();
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
+	 * Public URL of the bundled Web Vitals collector script ('' when the
+	 * package directory is not web-accessible and no filter provides one).
+	 *
+	 * @return string
+	 */
+	protected function vitals_script_url(): string {
+		return AssetUrl::resolve( dirname( __DIR__ ) . '/assets/js/' . VitalsCollector::HANDLE . '.min.js' );
 	}
 
 	/**
@@ -259,7 +316,7 @@ class Module {
 			return;
 		}
 
-		new Admin( $this->config, $this->queue, $this->status, $this->client, $this->worker );
+		new Admin( $this->config, $this->queue, $this->status, $this->client, $this->worker, $this->vitals_remote );
 	}
 
 	/**

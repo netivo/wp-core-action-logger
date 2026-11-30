@@ -16,6 +16,7 @@ use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\Queue;
 use Netivo\Module\ActionLogger\Transport\QueueWorker;
 use Netivo\Module\ActionLogger\Transport\Status as DeliveryStatus;
+use Netivo\Module\ActionLogger\Vitals\RemoteConfig as VitalsRemoteConfig;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	header( 'HTTP/1.0 403 Forbidden' );
@@ -51,6 +52,7 @@ class Status extends Page {
 	 * @param DeliveryStatus $status Delivery status store.
 	 * @param Client         $client Ingestion API client.
 	 * @param QueueWorker    $worker Queue worker.
+	 * @param VitalsRemoteConfig|null $vitals Cached Web Vitals settings, when available.
 	 */
 	public function __construct(
 		string $path,
@@ -58,7 +60,8 @@ class Status extends Page {
 		private readonly Queue $queue,
 		private readonly DeliveryStatus $status,
 		private readonly Client $client,
-		private readonly QueueWorker $worker
+		private readonly QueueWorker $worker,
+		private readonly ?VitalsRemoteConfig $vitals = null
 	) {
 		$this->configure();
 		parent::__construct( $path, [] );
@@ -181,6 +184,31 @@ class Status extends Page {
 			'version'         => Module::VERSION,
 			'notice'          => is_array( $notice ) ? $notice : null,
 			'can_send'        => $this->config->is_active(),
+			'vitals'          => $this->vitals_report(),
+		];
+	}
+
+	/**
+	 * Web Vitals collector state for the view (read-only).
+	 *
+	 * @return array{local_enabled: bool, enabled: bool, key_prefix: string, sample_rate: float, local_sample_rate: float|null, exclude_capability: string, fetched_at: int, last_error: string, next_refresh: int|false}|null
+	 */
+	private function vitals_report(): ?array {
+		if ( null === $this->vitals ) {
+			return null;
+		}
+		$stored = $this->vitals->stored();
+
+		return [
+			'local_enabled'      => $this->config->vitals_enabled(),
+			'enabled'            => $stored['enabled'],
+			'key_prefix'         => '' === $stored['public_key'] ? '' : substr( $stored['public_key'], 0, 14 ) . '…',
+			'sample_rate'        => $stored['sample_rate'],
+			'local_sample_rate'  => $this->config->vitals_sample_rate(),
+			'exclude_capability' => $this->config->vitals_exclude_capability(),
+			'fetched_at'         => $stored['fetched_at'],
+			'last_error'         => $stored['last_error'],
+			'next_refresh'       => wp_next_scheduled( VitalsRemoteConfig::HOOK ),
 		];
 	}
 

@@ -68,6 +68,45 @@ class Client {
 	}
 
 	/**
+	 * Fetches the site's Web Vitals settings (public key, sample rate, enabled
+	 * flag) with a blocking GET. Only called from WP-Cron or WP-CLI, never while
+	 * rendering a page.
+	 *
+	 * @return array{status: int, body: array<mixed>|null, error: string}
+	 */
+	public function fetch_vitals_config(): array {
+		// phpcs:ignore WordPressVIPMinimum.Functions.RestrictedFunctions.wp_remote_get_wp_remote_get -- small read-only settings call made from WP-Cron/WP-CLI only, never during a page load; the result is cached by Vitals\RemoteConfig.
+		$response = wp_remote_get(
+			$this->config->vitals_config_endpoint(),
+			[
+				'timeout'     => $this->config->timeout(),
+				'redirection' => 0,
+				'user-agent'  => 'netivo-action-logger/' . Module::VERSION . '; WordPress/' . get_bloginfo( 'version' ),
+				'headers'     => [
+					'Authorization' => 'Bearer ' . $this->config->api_key(),
+					'Accept'        => 'application/json',
+				],
+			]
+		);
+
+		if ( $response instanceof WP_Error ) {
+			return [
+				'status' => 0,
+				'body'   => null,
+				'error'  => $response->get_error_message(),
+			];
+		}
+
+		$decoded = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+
+		return [
+			'status' => (int) wp_remote_retrieve_response_code( $response ),
+			'body'   => is_array( $decoded ) ? $decoded : null,
+			'error'  => '',
+		];
+	}
+
+	/**
 	 * Sends error events and sorts their keys by outcome, with the same bisection
 	 * behaviour as deliver().
 	 *
