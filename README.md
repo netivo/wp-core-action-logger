@@ -67,6 +67,9 @@ return [
 | `delivery` | `NETIVO_ACTION_LOGGER_DELIVERY` | `shutdown` | `shutdown` or `queue` (see below) |
 | `timeout` | `NETIVO_ACTION_LOGGER_TIMEOUT` | `3` | HTTP timeout in seconds (1–10) |
 | `trusted_proxies` | `NETIVO_ACTION_LOGGER_TRUSTED_PROXIES` | `[]` | Proxy IPs whose `X-Forwarded-For` is trusted for the client IP |
+| `vitals_enabled` | `NETIVO_ACTION_LOGGER_VITALS_ENABLED` | `true` | Load the Web Vitals collector on front-end pages |
+| `vitals_sample_rate` | `NETIVO_ACTION_LOGGER_VITALS_SAMPLE_RATE` | — | 0–1; overrides the dashboard sample rate (default 100 %) |
+| `vitals_exclude_capability` | `NETIVO_ACTION_LOGGER_VITALS_EXCLUDE_CAPABILITY` | `manage_options` | Logged-in users with this capability are not measured (customers are); `none` measures everyone |
 
 Priority, highest first: constants, theme configuration, `theme_options` (`action_logger_api_url`, `action_logger_api_key`, `action_logger_enabled`), then the `netivo_action_logger_config` filter.
 
@@ -76,12 +79,24 @@ Priority, highest first: constants, theme configuration, `theme_options` (`actio
 
 WP-Cron runs on page visits; on low-traffic sites consider triggering `wp-cron.php` from a system cron.
 
+## Web Vitals
+Every public front-end page loads `assets/js/netivo-vitals.min.js` (handle `netivo-vitals`, deferred, ~4.5 KB gzip, built from `packages/vitals-collector` with Google's `web-vitals` 6.2.3). It reports LCP, INP, CLS, FCP and TTFB straight from the visitor's browser to the API with a public, write-only key, so measuring adds no PHP work beyond one script tag.
+
+- No extra configuration: a twice-daily WP-Cron job fetches the public key and sample rate from the API with the site token (`wp action-logger vitals-config --refresh` does it immediately). Until then the script is not printed.
+- Logged-in administrators (`manage_options`) are not measured; WooCommerce customers and other visitors are.
+- Exclude the `netivo-vitals` handle from JS "combine/delay" optimizations, and purge the page cache after rotating the key in the dashboard.
+- Return `false` from `netivo_action_logger_vitals_should_load` to skip a request (e.g. until cookie consent). If the theme's `vendor/` directory is outside the web root, provide the script URL with `netivo_action_logger_vitals_script_url`.
+
+See `docs/architecture/web-vitals.md` in the monorepo for the full design.
+
 ## Hooks
 | Filter | Purpose |
 |---|---|
 | `netivo_action_logger_config` | Lowest-priority configuration values |
 | `netivo_action_logger_ignored_post_types` | Post types the content listener skips |
 | `netivo_action_logger_tracked_options` | Options (name => severity) the settings listener logs |
+| `netivo_action_logger_vitals_should_load` | Return `false` to skip the Web Vitals collector on a request |
+| `netivo_action_logger_vitals_script_url` | Override the collector script URL |
 
 ## Development
 ```bash
