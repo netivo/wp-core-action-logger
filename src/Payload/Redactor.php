@@ -44,7 +44,16 @@ final class Redactor {
 		'/eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/',
 		'/\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/i',
 		'/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/s',
+		// Userinfo of a URL (https://user:pass@host): only the credentials are replaced.
+		'/(?<=:\/\/)[^\s\/:@]+:[^\s\/@]*(?=@)/',
+		// Secret query-string values (reset links, signed URLs, referers): the parameter name stays.
+		'/(?<=[?&]key=|[?&]pwd=|[?&]pass=|[?&]password=|[?&]token=|[?&]auth=|[?&]signature=|[?&]sig=|[?&]secret=|[?&]api_key=|[?&]apikey=|[?&]access_token=)[^&\s#"\'<>]+/i',
 	];
+
+	/**
+	 * HTTP Basic credentials: `Basic` followed by base64 of `user:password`.
+	 */
+	private const BASIC_CREDENTIALS = '/\bBasic\s+([A-Za-z0-9+\/]{8,}={0,2})/i';
 
 	/**
 	 * Returns a copy of the value with sensitive keys and card-like numbers masked.
@@ -98,6 +107,18 @@ final class Redactor {
 	 */
 	public static function mask_credentials( string $value ): string {
 		$masked = preg_replace( self::CREDENTIAL_PATTERNS, self::REDACTED, $value );
+		if ( null !== $masked ) {
+			// Only values decoding to `user:password` are masked, so prose such as "Basic configuration" survives.
+			$masked = preg_replace_callback(
+				self::BASIC_CREDENTIALS,
+				static function ( array $match ): string {
+					$decoded = base64_decode( $match[1], true );
+
+					return ( false !== $decoded && str_contains( $decoded, ':' ) ) ? self::REDACTED : $match[0];
+				},
+				$masked
+			);
+		}
 
 		// preg_replace() returns null on errors (e.g. invalid UTF-8); fail closed.
 		return null === $masked ? self::REDACTED : $masked;

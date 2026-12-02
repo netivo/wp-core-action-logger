@@ -31,7 +31,7 @@ final class DispatcherTest extends TestCase {
 
 	protected function setUp(): void {
 		parent::setUp();
-		Functions\when( 'wp_doing_cron' )->justReturn( false );
+		Functions\when( 'wp_doing_cron' )->justReturn( true );
 		$this->queue  = Mockery::mock( Queue::class );
 		$this->client = Mockery::mock( Client::class );
 		$this->status = Mockery::mock( Status::class );
@@ -149,6 +149,35 @@ final class DispatcherTest extends TestCase {
 		$this->status->allows( 'record_success' );
 
 		$dispatcher->flush();
+	}
+
+	public function test_queues_instead_of_sending_inline_when_the_response_cannot_be_finished_early(): void {
+		Functions\when( 'wp_doing_cron' )->justReturn( false );
+		Functions\when( 'ignore_user_abort' )->justReturn( 0 );
+		if ( function_exists( 'fastcgi_finish_request' ) || function_exists( 'litespeed_finish_request' ) ) {
+			self::markTestSkipped( 'The SAPI can finish requests early.' );
+		}
+		$dispatcher = $this->dispatcher();
+		$dispatcher->dispatch( self::event() );
+
+		$this->client->expects( 'deliver' )->never();
+		$this->queue->expects( 'push' )->once()->with( Mockery::type( 'array' ) );
+
+		$dispatcher->flush();
+	}
+
+	public function test_flush_to_queue_persists_the_buffer_without_http(): void {
+		$dispatcher = $this->dispatcher();
+		$dispatcher->dispatch( self::event() );
+
+		$this->client->expects( 'deliver' )->never();
+		$this->queue->expects( 'push' )->once()->with( Mockery::type( 'array' ) );
+
+		$dispatcher->flush_to_queue();
+		$dispatcher->flush_to_queue();
+		$dispatcher->flush();
+
+		self::assertSame( 0, $dispatcher->pending() );
 	}
 
 	public function test_never_throws(): void {

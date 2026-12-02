@@ -22,6 +22,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Buffers events captured during a request and delivers them once, on `shutdown`.
  * Under PHP-FPM (or LiteSpeed) the response is finished first, so the visitor never
  * waits for the API; the request itself is blocking so its result can be checked.
+ * On other web SAPIs (mod_php, CGI) events go to the local queue instead.
  * Failed deliveries go to the local queue for the cron worker; payloads the API
  * rejects are dropped and recorded.
  */
@@ -89,6 +90,28 @@ class Dispatcher implements EventSink {
 	}
 
 	/**
+	 * Writes all buffered events straight to the local DB queue, without any HTTP.
+	 * Used when the request is about to end abnormally (WordPress's fatal error
+	 * handler may `wp_die()` before `shutdown` runs). Never throws.
+	 *
+	 * @return void
+	 */
+	public function flush_to_queue(): void {
+		if ( [] === $this->buffer ) {
+			return;
+		}
+
+		$items        = $this->buffer;
+		$this->buffer = [];
+
+		try {
+			$this->queue->push( $items );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
 	 * Delivers (or queues) all buffered events. Never throws.
 	 *
 	 * @return void
@@ -108,7 +131,12 @@ class Dispatcher implements EventSink {
 				return;
 			}
 
-			$this->finish_request();
+			if ( ! RequestFinisher::finish() ) {
+				// No way to answer the visitor first (e.g. mod_php/CGI): never block the page on HTTP.
+				$this->queue->push( $events );
+
+				return;
+			}
 
 			foreach ( array_chunk( $events, self::BATCH_SIZE ) as $chunk ) {
 				$this->deliver( $chunk );
@@ -141,25 +169,6 @@ class Dispatcher implements EventSink {
 
 		if ( [] !== $report['rejected'] ) {
 			$this->status->record_dropped( count( $report['rejected'] ), $report['result']->error() );
-		}
-	}
-
-	/**
-	 * Sends the response to the client before talking to the API, when the SAPI allows.
-	 *
-	 * @return void
-	 */
-	protected function finish_request(): void {
-		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || wp_doing_cron() ) {
-			return;
-		}
-
-		ignore_user_abort( true );
-
-		if ( function_exists( 'fastcgi_finish_request' ) ) {
-			fastcgi_finish_request();
-		} elseif ( function_exists( 'litespeed_finish_request' ) ) {
-			litespeed_finish_request();
 		}
 	}
 }

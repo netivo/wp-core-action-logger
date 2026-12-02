@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Netivo\Module\ActionLogger\Tests\Listeners;
 
+use Brain\Monkey\Filters;
 use Brain\Monkey\Functions;
 use Netivo\Module\ActionLogger\Listeners\ContentListener;
 use WP_Post;
@@ -14,6 +15,16 @@ final class ContentListenerTest extends ListenerTestCase {
 		parent::setUp();
 		Functions\when( 'wp_is_post_revision' )->justReturn( false );
 		Functions\when( 'wp_is_post_autosave' )->justReturn( false );
+		Functions\when( 'get_post_types' )->justReturn(
+			[
+				'post'       => (object) [ 'show_ui' => true, 'public' => true ],
+				'page'       => (object) [ 'show_ui' => true, 'public' => true ],
+				'landing'    => (object) [ 'show_ui' => false, 'public' => true ],
+				'product'    => (object) [ 'show_ui' => true, 'public' => true ],
+				'form_entry' => (object) [ 'show_ui' => false, 'public' => false ],
+			]
+		);
+		Functions\when( 'is_post_type_viewable' )->alias( static fn ( object $type ): bool => ! empty( $type->public ) );
 		$this->listen( ContentListener::class );
 	}
 
@@ -95,6 +106,22 @@ final class ContentListenerTest extends ListenerTestCase {
 		$this->fire( 'post_updated', 1, self::post( [ 'post_type' => 'product', 'post_title' => 'x' ] ), self::post( [ 'post_type' => 'product' ] ) );
 
 		self::assertSame( [], $this->sink->events );
+	}
+
+	public function test_hidden_post_types_are_not_tracked_unless_a_filter_adds_them(): void {
+		$entry = self::post( [ 'post_type' => 'form_entry', 'post_title' => 'x' ] );
+
+		$this->fire( 'post_updated', 1, $entry, self::post( [ 'post_type' => 'form_entry' ] ) );
+		self::assertSame( [], $this->sink->events );
+
+		$this->fire( 'post_updated', 1, self::post( [ 'post_type' => 'landing', 'post_title' => 'x' ] ), self::post( [ 'post_type' => 'landing' ] ) );
+		self::assertCount( 1, $this->sink->events, 'Viewable types are tracked even without an admin UI.' );
+
+		Filters\expectApplied( 'netivo_action_logger_tracked_post_types' )->andReturnUsing(
+			static fn ( array $types ): array => [ ...$types, 'form_entry' ]
+		);
+		$this->fire( 'post_updated', 1, $entry, self::post( [ 'post_type' => 'form_entry' ] ) );
+		self::assertCount( 2, $this->sink->events );
 	}
 
 	public function test_logs_trash_restore_and_delete_once_each(): void {

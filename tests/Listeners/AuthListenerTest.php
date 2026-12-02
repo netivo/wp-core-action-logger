@@ -49,7 +49,32 @@ final class AuthListenerTest extends ListenerTestCase {
 		self::assertSame( 'editor', $this->last()['actor']['login'] );
 	}
 
-	public function test_logs_failed_login_as_anonymous_warning(): void {
+	/**
+	 * Stubs the transient store used to aggregate failed logins.
+	 *
+	 * @param array<string, mixed> $store Backing array.
+	 */
+	private function stubTransients( array &$store ): void {
+		Functions\when( 'get_transient' )->alias(
+			static function ( string $key ) use ( &$store ): mixed {
+				return $store[ $key ] ?? false;
+			}
+		);
+		Functions\when( 'set_transient' )->alias(
+			static function ( string $key, mixed $value ) use ( &$store ): bool {
+				$store[ $key ] = $value;
+
+				return true;
+			}
+		);
+	}
+
+	public function test_logs_failed_login_for_a_known_user_as_anonymous_warning(): void {
+		$store = [];
+		$this->stubTransients( $store );
+		Functions\when( 'username_exists' )->justReturn( 3 );
+		Functions\when( 'email_exists' )->justReturn( false );
+
 		$this->fire( 'wp_login_failed', 'root', new WP_Error( 'incorrect_password', 'The password is incorrect.' ) );
 
 		$event = $this->last();
@@ -57,6 +82,45 @@ final class AuthListenerTest extends ListenerTestCase {
 		self::assertSame( 'warning', $event['severity'] );
 		self::assertSame( [ 'login' => 'root', 'ip' => '83.24.110.15', 'user_agent' => 'PHPUnit' ], $event['actor'] );
 		self::assertSame( 'incorrect_password', $event['metadata']['reason'] );
+	}
+
+	public function test_failed_login_with_an_unknown_username_sends_a_keyed_hash_instead_of_the_text(): void {
+		$store = [];
+		$this->stubTransients( $store );
+		Functions\when( 'username_exists' )->justReturn( false );
+		Functions\when( 'email_exists' )->justReturn( false );
+		Functions\when( 'wp_salt' )->justReturn( 'salt' );
+
+		$this->fire( 'wp_login_failed', 'My$ecretPassw0rd', new WP_Error( 'invalid_username', 'x' ) );
+
+		$event = $this->last();
+		self::assertMatchesRegularExpression( '/^\[unknown:[0-9a-f]{12}\]$/', $event['actor']['login'] );
+		self::assertSame( $event['actor']['login'], $event['entity']['title'] );
+		self::assertStringNotContainsString( 'My$ecretPassw0rd', (string) json_encode( $this->sink->payloads() ) );
+	}
+
+	public function test_failed_logins_are_aggregated_per_ip_and_username_within_the_window(): void {
+		$store = [];
+		$this->stubTransients( $store );
+		Functions\when( 'username_exists' )->justReturn( 3 );
+		Functions\when( 'email_exists' )->justReturn( false );
+
+		for ( $i = 0; $i < 5; $i++ ) {
+			$this->fire( 'wp_login_failed', 'root', new WP_Error( 'incorrect_password', 'x' ) );
+		}
+		self::assertCount( 1, $this->sink->events, 'Only the first attempt in the window is reported.' );
+
+		// Another username is a separate bucket.
+		$this->fire( 'wp_login_failed', 'other', new WP_Error( 'incorrect_password', 'x' ) );
+		self::assertCount( 2, $this->sink->events );
+
+		// After the window, the next event reports how many attempts were suppressed.
+		foreach ( $store as $key => $record ) {
+			$store[ $key ]['start'] = $record['start'] - AuthListener::FAILED_LOGIN_WINDOW - 1;
+		}
+		$this->fire( 'wp_login_failed', 'root', new WP_Error( 'incorrect_password', 'x' ) );
+		self::assertCount( 3, $this->sink->events );
+		self::assertSame( 4, $this->last()['metadata']['repeated_attempts'] );
 	}
 
 	public function test_logs_password_reset_flow_without_the_password(): void {

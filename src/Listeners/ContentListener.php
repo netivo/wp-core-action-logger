@@ -339,7 +339,37 @@ class ContentListener extends AbstractListener {
 		 */
 		$ignored = apply_filters( 'netivo_action_logger_ignored_post_types', self::IGNORED_POST_TYPES );
 
-		return ! in_array( $post->post_type, $ignored, true );
+		if ( in_array( $post->post_type, (array) $ignored, true ) ) {
+			return false;
+		}
+
+		return in_array( $post->post_type, $this->tracked_post_types(), true );
+	}
+
+	/**
+	 * Post types worth logging: those with an admin UI or a public front end. Hidden
+	 * types (for example form-entry types holding visitor names and e-mails) are
+	 * excluded unless a filter adds them.
+	 *
+	 * @return string[]
+	 */
+	private function tracked_post_types(): array {
+		$types = [];
+		foreach ( get_post_types( [], 'objects' ) as $name => $object ) {
+			if ( ! empty( $object->show_ui ) || is_post_type_viewable( $object ) ) {
+				$types[] = (string) $name;
+			}
+		}
+
+		/**
+		 * Filters the post types logged by the Action Logger content listener.
+		 * Types in the ignored list (`netivo_action_logger_ignored_post_types`) stay ignored.
+		 *
+		 * @param string[] $post_types Post types with `show_ui` or a public front end.
+		 */
+		$filtered = apply_filters( 'netivo_action_logger_tracked_post_types', $types );
+
+		return array_values( array_filter( (array) $filtered, 'is_string' ) );
 	}
 
 	/**

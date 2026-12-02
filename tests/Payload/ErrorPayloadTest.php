@@ -38,6 +38,25 @@ final class ErrorPayloadTest extends TestCase {
 		self::assertSame( [ 'php_version' => '8.3.0' ], $data['metadata'] );
 	}
 
+	public function test_strips_call_arguments_from_stack_frames_in_trace_and_message(): void {
+		$trace = "Stack trace:\n"
+			. "#0 /var/www/wp-includes/class-wp-hook.php(324): Netivo\Auth->authenticate(NULL, 'admin', 'S3cret!')\n"
+			. "#1 [internal function]: wp_authenticate_username_password(NULL, 'admin', 'S3cret!')\n"
+			. "#2 /var/www/x.php(9): foo('multi\n"
+			. "line-secret', Array)\n"
+			. "#3 {main}";
+
+		$error = ErrorPayload::create( 'wp_debug_log', 'fatal', "Uncaught Exception: x\n" . $trace, null, null, $trace )->to_array();
+		$json  = (string) json_encode( $error );
+
+		self::assertStringNotContainsString( 'S3cret', $json );
+		self::assertStringNotContainsString( 'line-secret', $json );
+		self::assertStringContainsString( 'Auth->authenticate()', $error['stack_trace'] );
+		self::assertStringContainsString( 'wp_authenticate_username_password()', $error['stack_trace'] );
+		self::assertStringContainsString( '#3 {main}', $error['stack_trace'] );
+		self::assertStringContainsString( 'class-wp-hook.php(324)', $error['stack_trace'] );
+	}
+
 	public function test_omits_optional_fields_when_absent(): void {
 		$data = ErrorPayload::create( 'runtime_fatal', 'fatal', 'Out of memory' )->to_array();
 

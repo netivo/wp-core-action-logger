@@ -26,6 +26,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Client {
 
 	/**
+	 * Most blocking ingestion requests one web request may make (bisection
+	 * included). Events beyond it are returned as failed, so the caller queues
+	 * them for the cron worker instead of keeping the process busy. WP-CLI and
+	 * WP-Cron are not limited.
+	 */
+	public const WEB_REQUEST_BUDGET = 4;
+
+	/**
+	 * Ingestion requests sent by this instance during a web request.
+	 *
+	 * @var int
+	 */
+	private int $web_requests = 0;
+
+	/**
 	 * Client constructor.
 	 *
 	 * @param Config $config Module configuration.
@@ -191,6 +206,14 @@ class Client {
 		if ( [] === $events ) {
 			return $report;
 		}
+
+		if ( ! RequestFinisher::is_background() && $this->web_requests >= self::WEB_REQUEST_BUDGET ) {
+			$report['failed']  = array_keys( $events );
+			$report['result']  = new DeliveryResult( DeliveryResult::RETRY, null, 'Request budget exhausted; queued for the worker.' );
+
+			return $report;
+		}
+		++$this->web_requests;
 
 		$result = $send( $events );
 

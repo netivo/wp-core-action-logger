@@ -34,9 +34,9 @@ final class QueueWorkerTest extends TestCase {
 		if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
 			define( 'MINUTE_IN_SECONDS', 60 );
 		}
-		Functions\when( 'get_transient' )->justReturn( false );
-		Functions\when( 'set_transient' )->justReturn( true );
-		Functions\when( 'delete_transient' )->justReturn( true );
+		Functions\when( 'add_option' )->justReturn( true );
+		Functions\when( 'get_option' )->justReturn( 0 );
+		Functions\when( 'delete_option' )->justReturn( true );
 
 		$this->queue  = Mockery::mock( Queue::class );
 		$this->client = Mockery::mock( Client::class );
@@ -143,15 +143,48 @@ final class QueueWorkerTest extends TestCase {
 	}
 
 	public function test_skips_when_another_run_holds_the_lock(): void {
-		Functions\when( 'get_transient' )->justReturn( 1700000000 );
+		Functions\when( 'add_option' )->justReturn( false );
+		Functions\when( 'get_option' )->justReturn( time() );
 		$this->queue->expects( 'due' )->never();
 
 		self::assertSame( 0, $this->worker->drain() );
 	}
 
+	public function test_takes_over_a_stale_lock_from_a_crashed_run(): void {
+		$attempts = 0;
+		Functions\when( 'add_option' )->alias(
+			static function () use ( &$attempts ): bool {
+				return 2 === ++$attempts;
+			}
+		);
+		Functions\when( 'get_option' )->justReturn( time() - 3600 );
+		$this->queue->expects( 'due' )->once()->andReturn( [] );
+
+		$this->worker->drain();
+
+		self::assertSame( 2, $attempts );
+	}
+
+	public function test_the_lock_is_a_non_autoloaded_option_taken_atomically(): void {
+		$args = null;
+		Functions\when( 'add_option' )->alias(
+			static function ( ...$params ) use ( &$args ): bool {
+				$args = $params;
+
+				return true;
+			}
+		);
+		$this->queue->expects( 'due' )->andReturn( [] );
+
+		$this->worker->drain();
+
+		self::assertSame( QueueWorker::LOCK, $args[0] );
+		self::assertSame( [ '', false ], array_slice( $args, 2 ) );
+	}
+
 	public function test_releases_lock_and_swallows_errors(): void {
 		$released = false;
-		Functions\when( 'delete_transient' )->alias(
+		Functions\when( 'delete_option' )->alias(
 			static function () use ( &$released ): bool {
 				$released = true;
 

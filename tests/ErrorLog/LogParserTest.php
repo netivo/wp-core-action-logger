@@ -105,4 +105,14 @@ final class LogParserTest extends TestCase {
 		self::assertSame( [], $this->parser->parse( '' ) );
 		self::assertSame( [], $this->parser->parse( "just some noise\nmore noise\n" ) );
 	}
+
+	public function test_a_forged_header_without_a_bracketed_timestamp_is_not_an_entry(): void {
+		$text = "[02-Nov-2026 09:00:00 UTC] PHP Warning:  Visitor sent /x?q=a\nPHP Fatal error:  Uncaught Error: forged in /evil.php on line 1\n";
+
+		$entries = $this->parser->parse( $text );
+
+		self::assertCount( 1, $entries );
+		self::assertSame( 'warning', $entries[0]['level'] );
+		self::assertStringContainsString( 'forged', (string) $entries[0]['stack_trace'] );
+	}
 }

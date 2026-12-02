@@ -98,6 +98,28 @@ class Status {
 	}
 
 	/**
+	 * Records events evicted from a full local queue before they could be delivered.
+	 * Evicted critical events are counted separately because they are audit-relevant losses.
+	 *
+	 * @param int $count    Number of evicted events.
+	 * @param int $critical How many of them were critical.
+	 *
+	 * @return void
+	 */
+	public function record_evicted( int $count, int $critical ): void {
+		if ( $count <= 0 ) {
+			return;
+		}
+
+		$data                           = $this->all();
+		$data['dropped_total']          = (int) ( $data['dropped_total'] ?? 0 ) + $count;
+		$data['evicted_critical_total'] = (int) ( $data['evicted_critical_total'] ?? 0 ) + max( 0, $critical );
+		$data['last_error']             = sprintf( '%d queued event(s) evicted because the local queue is full (%d critical).', $count, $critical );
+		$data['last_error_at']          = time();
+		$this->save( $data );
+	}
+
+	/**
 	 * Whether the API refused the site token and direct sending is paused.
 	 *
 	 * @return bool

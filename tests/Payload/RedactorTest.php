@@ -70,6 +70,19 @@ final class RedactorTest extends TestCase {
 		);
 	}
 
+	public function test_masks_url_userinfo_secret_query_params_and_basic_credentials(): void {
+		self::assertSame( 'fetch https://[REDACTED]@example.com/x', Redactor::redact( 'fetch https://admin:S3cret!@example.com/x' ) );
+		self::assertSame(
+			'GET /wp-login.php?action=rp&key=[REDACTED]&login=bob HTTP/1.1',
+			Redactor::redact( 'GET /wp-login.php?action=rp&key=AbC123xyz&login=bob HTTP/1.1' )
+		);
+		self::assertSame( 'https://x.test/?a=1&pwd=[REDACTED]', Redactor::redact( 'https://x.test/?a=1&pwd=hunter2' ) );
+		self::assertSame( 'https://x.test/?sig=[REDACTED]#top', Redactor::redact( 'https://x.test/?sig=deadbeef#top' ) );
+		self::assertSame( 'Authorization: [REDACTED]', Redactor::redact( 'Authorization: Basic ' . base64_encode( 'admin:hunter2' ) ) );
+		self::assertSame( 'Basic configuration of the site', Redactor::redact( 'Basic configuration of the site' ) );
+		self::assertSame( 'https://x.test/?keyword=1&page=2', Redactor::redact( 'https://x.test/?keyword=1&page=2' ) );
+	}
+
 	public function test_leaves_ordinary_strings_alone(): void {
 		$value = [ 'title' => 'Bearer of good news', 'slug' => 'nt_live_short', 'jwtish' => 'eyJ.eyJ.x' ];
 

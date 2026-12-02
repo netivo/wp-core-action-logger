@@ -7,6 +7,7 @@
 
 namespace Netivo\Module\ActionLogger\Listeners;
 
+use Netivo\Module\ActionLogger\Payload\Actor;
 use WP_Error;
 use WP_User;
 
@@ -21,6 +22,24 @@ if ( ! defined( 'ABSPATH' ) ) {
  * Logins, logouts, failed login attempts, password resets and application passwords.
  */
 class AuthListener extends AbstractListener {
+
+	/**
+	 * Failed logins from one IP for one username are reported once per window (seconds);
+	 * the attempts suppressed in between are counted on the next event. This stops an
+	 * anonymous flood from filling the telemetry pipeline and the local queue.
+	 */
+	public const FAILED_LOGIN_WINDOW = 300;
+
+	/**
+	 * Transient key prefix for failed-login aggregation.
+	 */
+	private const THROTTLE_PREFIX = 'nt_al_lf_';
+
+	/**
+	 * How long the aggregation counters are kept (seconds); longer than the window
+	 * so the suppressed count survives until the next event reports it.
+	 */
+	private const THROTTLE_TTL = 3600;
 
 	/**
 	 * Hooks the listener into WordPress.
@@ -76,12 +95,66 @@ class AuthListener extends AbstractListener {
 	 * @return void
 	 */
 	public function login_failed( string $username, ?WP_Error $error = null ): void {
+		$suppressed = $this->throttle_failed_login( $username );
+		if ( null === $suppressed ) {
+			return;
+		}
+
 		$metadata = [];
 		if ( $error instanceof WP_Error ) {
 			$metadata['reason'] = $error->get_error_code();
 		}
+		if ( $suppressed > 0 ) {
+			$metadata['repeated_attempts'] = $suppressed;
+		}
 
-		$this->log( 'auth', 'wp_login_failed', [ 'type' => 'user', 'title' => $username ], null, $metadata, 'warning', $this->anonymous( $username ) );
+		// Users often paste their password into the username field, so only known logins are sent as typed.
+		$label = $this->loggable_username( $username );
+
+		$this->log( 'auth', 'wp_login_failed', [ 'type' => 'user', 'title' => $label ], null, $metadata, 'warning', $this->anonymous( $label ) );
+	}
+
+	/**
+	 * The attempted username as it may be sent: existing logins and emails as typed,
+	 * anything else as `[unknown:<hmac>]`, a short keyed hash that still lets repeated
+	 * attempts with the same value be correlated without revealing it.
+	 *
+	 * @param string $username Attempted username or email.
+	 *
+	 * @return string
+	 */
+	private function loggable_username( string $username ): string {
+		$username = trim( $username );
+		if ( '' !== $username && ( username_exists( $username ) || email_exists( $username ) ) ) {
+			return $username;
+		}
+
+		return '[unknown:' . substr( hash_hmac( 'sha256', $username, wp_salt() ), 0, 12 ) . ']';
+	}
+
+	/**
+	 * Aggregates failed logins per IP and username within FAILED_LOGIN_WINDOW.
+	 *
+	 * @param string $username Attempted username or email.
+	 *
+	 * @return int|null Null when the attempt falls inside the current window and is only counted;
+	 *                  otherwise the number of attempts suppressed since the previous event.
+	 */
+	private function throttle_failed_login( string $username ): ?int {
+		$ip  = Actor::client_ip( $this->config->trusted_proxies() ) ?? '';
+		$key = self::THROTTLE_PREFIX . substr( hash( 'sha256', $ip . '|' . strtolower( trim( $username ) ) ), 0, 32 );
+		$now = time();
+
+		$record = get_transient( $key );
+		if ( is_array( $record ) && isset( $record['start'], $record['n'] ) && $now - (int) $record['start'] < self::FAILED_LOGIN_WINDOW ) {
+			set_transient( $key, [ 'start' => (int) $record['start'], 'n' => (int) $record['n'] + 1 ], self::THROTTLE_TTL );
+
+			return null;
+		}
+
+		set_transient( $key, [ 'start' => $now, 'n' => 0 ], self::THROTTLE_TTL );
+
+		return is_array( $record ) ? (int) ( $record['n'] ?? 0 ) : 0;
 	}
 
 	/**

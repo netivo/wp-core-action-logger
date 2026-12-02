@@ -22,6 +22,8 @@ final class ClientTest extends TestCase {
 	protected function setUp(): void {
 		parent::setUp();
 		Functions\when( 'wp_json_encode' )->alias( 'json_encode' );
+		// Cron/CLI context (no web request budget) unless a test says otherwise.
+		Functions\when( 'wp_doing_cron' )->justReturn( true );
 		Functions\when( 'get_bloginfo' )->justReturn( '7.1.3' );
 		Functions\when( 'wp_remote_retrieve_response_code' )->alias( static fn ( array $r ) => $r['response']['code'] );
 		Functions\when( 'wp_remote_retrieve_body' )->alias( static fn ( array $r ) => $r['body'] );
@@ -116,6 +118,33 @@ final class ClientTest extends TestCase {
 		self::assertSame( [], $report['failed'] );
 		self::assertSame( DeliveryResult::REJECTED, $report['result']->status() );
 		self::assertCount( 5, $this->requests );
+	}
+
+	public function test_web_requests_cap_bisection_and_leave_the_rest_for_the_queue(): void {
+		Functions\when( 'wp_doing_cron' )->justReturn( false );
+		// Every batch containing "bad" is rejected, which would otherwise bisect all the way down.
+		$judge = static fn ( array $events ) => in_array( 'bad', array_column( $events, 'action' ), true ) ? self::http( 422, 'Invalid event schema.' ) : self::http( 202 );
+		$this->respond( array_fill( 0, 50, $judge ) );
+
+		$events = [];
+		for ( $i = 0; $i < 16; $i++ ) {
+			$events[ $i ] = [ 'action' => 7 === $i ? 'bad' : 'ok' ];
+		}
+
+		$report = $this->client->deliver( $events );
+
+		self::assertCount( Client::WEB_REQUEST_BUDGET, $this->requests );
+		self::assertNotSame( [], $report['failed'], 'Events left over by the budget must be reported as failed so they are queued.' );
+		self::assertSame( DeliveryResult::RETRY, $report['result']->status() );
+		self::assertCount( 16, array_merge( $report['delivered'], $report['failed'], $report['rejected'] ) );
+	}
+
+	public function test_cron_and_cli_are_not_limited_by_the_web_budget(): void {
+		$this->respond( array_fill( 0, 20, static fn ( array $events ) => self::http( 202 ) ) );
+
+		for ( $i = 0; $i < Client::WEB_REQUEST_BUDGET + 3; $i++ ) {
+			self::assertSame( [ 1 ], $this->client->deliver( [ 1 => [ 'n' => 1 ] ] )['delivered'] );
+		}
 	}
 
 	public function test_deliver_keeps_unsent_events_when_api_fails_midway(): void {

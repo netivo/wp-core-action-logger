@@ -216,7 +216,10 @@ class Module {
 				$listener->register();
 			}
 
-			( new RuntimeInterceptor( $this->error_dispatcher ) )->register();
+			( new RuntimeInterceptor(
+				$this->error_dispatcher,
+				[ [ $this->error_dispatcher, 'flush_to_queue' ], [ $this->dispatcher, 'flush_to_queue' ] ]
+			) )->register();
 
 			$this->boot_vitals( $config );
 			$this->boot_admin();

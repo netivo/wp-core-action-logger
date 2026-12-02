@@ -180,6 +180,7 @@ class Status extends Page {
 			'last_error'      => isset( $status['last_error'] ) ? (string) $status['last_error'] : '',
 			'last_error_at'   => isset( $status['last_error_at'] ) ? (int) $status['last_error_at'] : null,
 			'dropped_total'   => (int) ( $status['dropped_total'] ?? 0 ),
+			'evicted_critical' => (int) ( $status['evicted_critical_total'] ?? 0 ),
 			'next_run'        => wp_next_scheduled( QueueWorker::HOOK ),
 			'version'         => Module::VERSION,
 			'notice'          => is_array( $notice ) ? $notice : null,

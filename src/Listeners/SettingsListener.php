@@ -7,6 +7,8 @@
 
 namespace Netivo\Module\ActionLogger\Listeners;
 
+use Netivo\Module\ActionLogger\Payload\EventPayload;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	header( 'HTTP/1.0 403 Forbidden' );
 	exit;
@@ -84,6 +86,12 @@ class SettingsListener extends AbstractListener {
 	 * @return void
 	 */
 	public function option_updated( string $option, mixed $old_value, mixed $value ): void {
+		if ( 'theme_options' === $option ) {
+			$this->theme_options_updated( $old_value, $value );
+
+			return;
+		}
+
 		// Filters the options tracked by the Action Logger, as option name =>
 		// severity (netivo_action_logger_tracked_options); not documented
 		// inline with a @param tag, since the result is validated below rather
@@ -96,7 +104,8 @@ class SettingsListener extends AbstractListener {
 			return;
 		}
 
-		$severity = $tracked[ $option ];
+		// A filter may return anything: an unknown severity would make the payload invalid and lose the event.
+		$severity = is_string( $tracked[ $option ] ) && in_array( $tracked[ $option ], EventPayload::SEVERITIES, true ) ? $tracked[ $option ] : 'info';
 		// Making new accounts administrators by default is a privilege escalation.
 		if ( 'default_role' === $option && 'administrator' === $value ) {
 			$severity = 'critical';
@@ -119,5 +128,63 @@ class SettingsListener extends AbstractListener {
 			[],
 			$severity
 		);
+	}
+
+	/**
+	 * Changes to the `action_logger_*` keys inside the `theme_options` option. They
+	 * choose the API endpoint and key, so editing them is as sensitive as a role
+	 * change and is always critical; the API key is masked in the event.
+	 *
+	 * @param mixed $old_value Previous `theme_options` value.
+	 * @param mixed $value     New `theme_options` value.
+	 *
+	 * @return void
+	 */
+	private function theme_options_updated( mixed $old_value, mixed $value ): void {
+		$old = is_array( $old_value ) ? $old_value : [];
+		$new = is_array( $value ) ? $value : [];
+
+		foreach ( array_unique( array_merge( array_keys( $old ), array_keys( $new ) ) ) as $key ) {
+			$key = (string) $key;
+			if ( ! str_starts_with( $key, 'action_logger_' ) || ( $old[ $key ] ?? null ) === ( $new[ $key ] ?? null ) ) {
+				continue;
+			}
+
+			$secret = 'action_logger_api_key' === $key;
+			$name   = 'theme_options.' . $key;
+
+			$this->log(
+				'settings',
+				'option_updated',
+				[
+					'type'  => 'option',
+					'title' => $name,
+					'slug'  => $name,
+				],
+				[
+					$name => [
+						'old' => $secret ? self::mask( $old[ $key ] ?? null ) : ( $old[ $key ] ?? null ),
+						'new' => $secret ? self::mask( $new[ $key ] ?? null ) : ( $new[ $key ] ?? null ),
+					],
+				],
+				[],
+				'critical'
+			);
+		}
+	}
+
+	/**
+	 * Masks a secret so changes stay recognizable without exposing the value.
+	 *
+	 * @param mixed $secret Secret value.
+	 *
+	 * @return string|null Null when unset.
+	 */
+	private static function mask( mixed $secret ): ?string {
+		if ( ! is_string( $secret ) || '' === $secret ) {
+			return null;
+		}
+
+		return strlen( $secret ) <= 16 ? '********' : substr( $secret, 0, 12 ) . '…' . substr( $secret, -4 );
 	}
 }

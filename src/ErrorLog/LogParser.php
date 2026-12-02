@@ -128,13 +128,15 @@ class LogParser {
 	 * Matches a standard PHP error line, in WordPress's own format
 	 * (`[d-M-Y H:i:s UTC] PHP Level: message`) or wrapped in extra
 	 * Apache/LiteSpeed/cPanel brackets (`[date] [php:error] [pid N] PHP Level: message`).
+	 * The leading bracketed timestamp is mandatory: visitor input logged with an embedded
+	 * newline (e.g. a request URI) must not be able to forge a "PHP Fatal error" entry.
 	 *
 	 * @param string $line One log line.
 	 *
 	 * @return array{level: string, message: string, file: string|null, line: int|null, stack_trace: null, occurred_at: string|null}|null
 	 */
 	private function match_php_header( string $line ): ?array {
-		if ( 1 !== preg_match( '/^(?:\[(?<ts>[^\]]+)\]\s*)?(?:\[[^\]]*\]\s*)*PHP\s+(?<level>[A-Za-z ]+?):\s*(?<message>.*)$/', $line, $m ) ) {
+		if ( 1 !== preg_match( '/^\[(?<ts>[^\]]+)\]\s*(?:\[[^\]]*\]\s*)*PHP\s+(?<level>[A-Za-z ]+?):\s*(?<message>.*)$/', $line, $m ) ) {
 			return null;
 		}
 

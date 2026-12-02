@@ -114,6 +114,15 @@ $nt_al_format = static function ( ?int $timestamp ): string {
 			<td><?php echo esc_html( number_format_i18n( (int) $this->dropped_total ) ); ?></td>
 		</tr>
 	<?php endif; ?>
+	<?php if ( $this->evicted_critical > 0 ) : ?>
+		<tr>
+			<th scope="row"><?php esc_html_e( 'Critical events lost', 'netivo' ); ?></th>
+			<td>
+				<?php echo esc_html( number_format_i18n( (int) $this->evicted_critical ) ); ?>
+				<p class="description"><?php esc_html_e( 'Critical events evicted from the full local queue before delivery.', 'netivo' ); ?></p>
+			</td>
+		</tr>
+	<?php endif; ?>
 	<?php if ( is_array( $this->vitals ) ) : ?>
 		<?php $nt_al_vitals = $this->vitals; ?>
 		<tr>

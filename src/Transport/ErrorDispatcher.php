@@ -90,6 +90,28 @@ class ErrorDispatcher implements ErrorSink {
 	}
 
 	/**
+	 * Writes all buffered errors straight to the local DB queue, without any HTTP.
+	 * Used when the request is about to end abnormally (WordPress's fatal error
+	 * handler may `wp_die()` before `shutdown` runs). Never throws.
+	 *
+	 * @return void
+	 */
+	public function flush_to_queue(): void {
+		if ( [] === $this->buffer ) {
+			return;
+		}
+
+		$items        = $this->buffer;
+		$this->buffer = [];
+
+		try {
+			$this->queue->push( $items );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
 	 * Delivers (or queues) all buffered errors. Never throws.
 	 *
 	 * @return void
@@ -109,7 +131,12 @@ class ErrorDispatcher implements ErrorSink {
 				return;
 			}
 
-			$this->finish_request();
+			if ( ! RequestFinisher::finish() ) {
+				// No way to answer the visitor first (e.g. mod_php/CGI): never block the page on HTTP.
+				$this->queue->push( $errors );
+
+				return;
+			}
 
 			foreach ( array_chunk( $errors, self::BATCH_SIZE ) as $chunk ) {
 				$this->deliver( $chunk );
@@ -117,26 +144,6 @@ class ErrorDispatcher implements ErrorSink {
 		} catch ( Throwable $e ) {
 			// The host site must never break because of error logging.
 			unset( $e );
-		}
-	}
-
-	/**
-	 * Sends the response to the client before talking to the API, when the SAPI
-	 * allows. Idempotent: harmless if Dispatcher already finished the request.
-	 *
-	 * @return void
-	 */
-	private function finish_request(): void {
-		if ( ( defined( 'WP_CLI' ) && WP_CLI ) || wp_doing_cron() ) {
-			return;
-		}
-
-		ignore_user_abort( true );
-
-		if ( function_exists( 'fastcgi_finish_request' ) ) {
-			fastcgi_finish_request();
-		} elseif ( function_exists( 'litespeed_finish_request' ) ) {
-			litespeed_finish_request();
 		}
 	}
 

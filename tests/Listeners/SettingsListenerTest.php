@@ -54,4 +54,35 @@ final class SettingsListenerTest extends ListenerTestCase {
 
 		self::assertSame( 'warning', $this->last()['severity'] );
 	}
+
+	public function test_an_unknown_severity_from_the_filter_falls_back_to_info(): void {
+		Filters\expectApplied( 'netivo_action_logger_tracked_options' )->andReturnUsing(
+			static fn ( array $options ): array => [ 'woocommerce_currency' => 'urgent' ] + $options
+		);
+
+		$this->fire( 'updated_option', 'woocommerce_currency', 'PLN', 'EUR' );
+
+		self::assertSame( 'info', $this->last()['severity'] );
+	}
+
+	public function test_theme_option_changes_to_action_logger_keys_are_critical_with_the_key_masked(): void {
+		$old = [ 'action_logger_api_key' => 'nt_live_0123456789abcdef0123456789abcdef', 'action_logger_api_url' => 'https://a.example', 'logo' => 1 ];
+		$new = [ 'action_logger_api_key' => 'nt_live_ffffffffffffffffffffffffffffffff', 'action_logger_api_url' => 'https://a.example', 'logo' => 2 ];
+
+		$this->fire( 'updated_option', 'theme_options', $old, $new );
+
+		self::assertCount( 1, $this->sink->events, 'Only the changed action_logger_* key is reported.' );
+		$event = $this->last();
+		self::assertSame( 'critical', $event['severity'] );
+		self::assertSame( 'theme_options.action_logger_api_key', $event['entity']['title'] );
+		$json = (string) json_encode( $event );
+		self::assertStringNotContainsString( '0123456789abcdef0123456789abcdef', $json );
+		self::assertStringNotContainsString( 'ffffffffffffffffffffffffffffffff', $json );
+	}
+
+	public function test_theme_option_changes_unrelated_to_the_logger_are_ignored(): void {
+		$this->fire( 'updated_option', 'theme_options', [ 'logo' => 1 ], [ 'logo' => 2 ] );
+
+		self::assertSame( [], $this->sink->events );
+	}
 }

@@ -31,7 +31,7 @@ class Queue {
 	/**
 	 * Schema version; bump when the table definition changes.
 	 */
-	public const DB_VERSION = '1';
+	public const DB_VERSION = '2';
 
 	/**
 	 * Default table suffix (after `$wpdb->prefix`).
@@ -44,8 +44,25 @@ class Queue {
 	public const VERSION_OPTION = 'nt_action_logger_queue_version';
 
 	/**
-	 * Maximum rows kept; the oldest events are dropped beyond this so a long outage
-	 * cannot grow the table without bound.
+	 * Eviction priorities stored in the `priority` column. When the table is full
+	 * the lowest priority (then the oldest) rows go first, so an anonymous flood
+	 * can never push real audit events out.
+	 */
+	public const PRIORITY_LOW = 0;
+
+	/**
+	 * Default priority (warnings, ordinary errors).
+	 */
+	public const PRIORITY_NORMAL = 1;
+
+	/**
+	 * Critical events and fatal errors: evicted last, and counted in Status when lost.
+	 */
+	public const PRIORITY_CRITICAL = 2;
+
+	/**
+	 * Maximum rows kept; beyond this the lowest-priority, then oldest, events are
+	 * dropped so a long outage cannot grow the table without bound.
 	 */
 	public const MAX_ROWS = 10000;
 
@@ -67,11 +84,13 @@ class Queue {
 	 * @param wpdb|null $db             Database connection; defaults to the global `$wpdb`.
 	 * @param string    $table_suffix   Table name after `$wpdb->prefix`.
 	 * @param string    $version_option Option name storing the installed schema version.
+	 * @param Status    $status         Delivery status store, told about evicted events.
 	 */
 	public function __construct(
 		?wpdb $db = null,
 		private readonly string $table_suffix = self::TABLE,
-		private readonly string $version_option = self::VERSION_OPTION
+		private readonly string $version_option = self::VERSION_OPTION,
+		private readonly Status $status = new Status()
 	) {
 		global $wpdb;
 		$this->db = $db ?? $wpdb;
@@ -106,13 +125,15 @@ class Queue {
 			"CREATE TABLE {$table} (
   id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
   event_payload longtext NOT NULL,
+  priority tinyint(3) unsigned NOT NULL DEFAULT 1,
   attempts int(10) unsigned NOT NULL DEFAULT 0,
   created_at datetime NOT NULL,
   next_attempt_at datetime NULL DEFAULT NULL,
   last_error text NULL,
   PRIMARY KEY  (id),
   KEY idx_created_at (created_at),
-  KEY idx_next_attempt_at (next_attempt_at)
+  KEY idx_next_attempt_at (next_attempt_at),
+  KEY idx_priority (priority, id)
 ) {$charset};"
 		);
 
@@ -139,8 +160,9 @@ class Queue {
 			if ( false === $json ) {
 				continue;
 			}
-			$rows[]   = '(%s, %d, %s, ' . ( null === $error ? 'NULL' : '%s' ) . ')';
+			$rows[]   = '(%s, %d, %d, %s, ' . ( null === $error ? 'NULL' : '%s' ) . ')';
 			$values[] = $json;
+			$values[] = self::priority_of( $event );
 			$values[] = null === $error ? 0 : 1;
 			$values[] = $now;
 			if ( null !== $error ) {
@@ -152,7 +174,7 @@ class Queue {
 			return 0;
 		}
 
-		$sql = 'INSERT INTO %i (event_payload, attempts, created_at, last_error) VALUES ' . implode( ', ', $rows );
+		$sql = 'INSERT INTO %i (event_payload, priority, attempts, created_at, last_error) VALUES ' . implode( ', ', $rows );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders are built above and filled by prepare().
 		$this->db->query( $this->db->prepare( $sql, $this->table(), ...$values ) );
 
@@ -278,16 +300,63 @@ class Queue {
 	}
 
 	/**
-	 * Drops the oldest rows beyond MAX_ROWS.
+	 * Eviction priority of one serialized item. Anonymous authentication noise
+	 * (failed logins) and `info` events go first, critical events and fatal errors last.
+	 *
+	 * @param array<string, mixed> $item Serialized event (`severity`) or error event (`level`).
+	 *
+	 * @return int One of the PRIORITY_* constants.
+	 */
+	public static function priority_of( array $item ): int {
+		if ( isset( $item['level'] ) ) {
+			return match ( $item['level'] ) {
+				'fatal', 'parse', 'critical' => self::PRIORITY_CRITICAL,
+				'error' => self::PRIORITY_NORMAL,
+				default => self::PRIORITY_LOW,
+			};
+		}
+
+		$actor     = $item['actor'] ?? null;
+		$anonymous = is_array( $actor ) && empty( $actor['id'] );
+		if ( $anonymous && 'auth' === ( $item['category'] ?? '' ) ) {
+			return self::PRIORITY_LOW;
+		}
+
+		return match ( $item['severity'] ?? 'info' ) {
+			'critical' => self::PRIORITY_CRITICAL,
+			'warning' => self::PRIORITY_NORMAL,
+			default => self::PRIORITY_LOW,
+		};
+	}
+
+	/**
+	 * Evicts the lowest-priority (then oldest) rows beyond MAX_ROWS and records
+	 * the loss in Status, with evicted critical rows counted separately.
 	 *
 	 * @return void
 	 */
 	private function trim(): void {
-		$cutoff = $this->db->get_var(
-			$this->db->prepare( 'SELECT id FROM %i ORDER BY id DESC LIMIT 1 OFFSET %d', $this->table(), self::MAX_ROWS )
-		);
-		if ( null !== $cutoff ) {
-			$this->db->query( $this->db->prepare( 'DELETE FROM %i WHERE id <= %d', $this->table(), (int) $cutoff ) );
+		$excess = $this->count() - self::MAX_ROWS;
+		if ( $excess <= 0 ) {
+			return;
 		}
+
+		$rows = $this->db->get_results(
+			$this->db->prepare( 'SELECT id, priority FROM %i ORDER BY priority ASC, id ASC LIMIT %d', $this->table(), $excess ),
+			ARRAY_A
+		);
+		if ( ! is_array( $rows ) || [] === $rows ) {
+			return;
+		}
+
+		$critical = 0;
+		foreach ( $rows as $row ) {
+			if ( (int) $row['priority'] >= self::PRIORITY_CRITICAL ) {
+				++$critical;
+			}
+		}
+
+		$this->delete( array_map( static fn ( array $row ): int => (int) $row['id'], $rows ) );
+		$this->status->record_evicted( count( $rows ), $critical );
 	}
 }

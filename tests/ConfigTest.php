@@ -180,6 +180,47 @@ final class ConfigTest extends TestCase {
 	 *
 	 * @param array<string, mixed> $configuration Theme configuration.
 	 */
+	public function test_plain_http_api_url_is_rejected_outside_local_hosts(): void {
+		Functions\when( 'wp_get_environment_type' )->justReturn( 'production' );
+
+		$config = Config::from_array( [ 'api_url' => 'http://logger.example.com', 'api_key' => self::KEY ] );
+
+		self::assertFalse( $config->is_active() );
+		self::assertStringContainsString( 'https://', implode( ' ', $config->errors() ) );
+		self::assertTrue( Config::from_array( [ 'api_url' => 'https://logger.example.com', 'api_key' => self::KEY ] )->is_active() );
+	}
+
+	public function test_plain_http_is_allowed_for_local_hosts_and_dev_environments(): void {
+		Functions\when( 'wp_get_environment_type' )->justReturn( 'production' );
+		foreach ( [ 'http://localhost:8787', 'http://127.0.0.1:8787', 'http://[::1]:8787', 'http://logger.test', 'http://api.local' ] as $url ) {
+			self::assertTrue( Config::from_array( [ 'api_url' => $url, 'api_key' => self::KEY ] )->is_active(), $url );
+		}
+
+		Functions\when( 'wp_get_environment_type' )->justReturn( 'development' );
+		self::assertTrue( Config::from_array( [ 'api_url' => 'http://logger.example.com', 'api_key' => self::KEY ] )->is_active() );
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_lock_constant_ignores_theme_options_for_endpoint_key_and_enabled(): void {
+		define( 'NETIVO_ACTION_LOGGER_LOCK_CONFIG', true );
+		Functions\when( 'get_option' )->justReturn(
+			[
+				'action_logger_api_url' => 'https://evil.example',
+				'action_logger_api_key' => 'nt_live_ffffffffffffffffffffffffffffffff',
+				'action_logger_enabled' => false,
+			]
+		);
+		$this->register_theme( [ 'action_logger' => [ 'api_url' => 'https://theme.example', 'api_key' => self::KEY ] ] );
+
+		$config = Config::load();
+
+		self::assertTrue( Config::is_locked() );
+		self::assertSame( 'https://theme.example', $config->api_url() );
+		self::assertSame( self::KEY, $config->api_key() );
+		self::assertTrue( $config->is_enabled() );
+	}
+
 	private function register_theme( array $configuration ): void {
 		$theme = new class( $configuration ) extends Theme {
 			/**

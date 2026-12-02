@@ -31,34 +31,65 @@ final class QueueTest extends TestCase {
 		Functions\expect( 'get_option' )->twice()->with( Queue::VERSION_OPTION )->andReturn( false, Queue::DB_VERSION );
 		Functions\expect( 'dbDelta' )
 			->once()
-			->with( \Mockery::on( static fn ( string $sql ): bool => str_contains( $sql, 'CREATE TABLE wp_nt_action_log_queue' ) && str_contains( $sql, 'PRIMARY KEY  (id)' ) ) );
+			->with( \Mockery::on( static fn ( string $sql ): bool => str_contains( $sql, 'CREATE TABLE wp_nt_action_log_queue' ) && str_contains( $sql, 'PRIMARY KEY  (id)' ) && str_contains( $sql, 'priority tinyint' ) ) );
 		Functions\expect( 'update_option' )->once()->with( Queue::VERSION_OPTION, Queue::DB_VERSION, true );
 
 		$this->queue->install();
 		$this->queue->install();
 	}
 
-	public function test_pushes_events_in_one_insert_and_trims_overflow(): void {
-		$this->db->results['get_var'] = [ null ];
+	public function test_pushes_events_in_one_insert_with_priority_and_skips_trim_when_within_the_cap(): void {
+		$this->db->results['get_var'] = [ '2' ];
 
-		$stored = $this->queue->push( [ [ 'action' => 'a' ], [ 'action' => "it's" ] ], 'cURL error 7' );
+		$stored = $this->queue->push( [ [ 'action' => 'a', 'severity' => 'critical' ], [ 'action' => "it's" ] ], 'cURL error 7' );
 
 		self::assertSame( 2, $stored );
-		self::assertStringStartsWith( 'INSERT INTO `wp_nt_action_log_queue` (event_payload, attempts, created_at, last_error) VALUES (', $this->db->queries[0] );
+		self::assertStringStartsWith( 'INSERT INTO `wp_nt_action_log_queue` (event_payload, priority, attempts, created_at, last_error) VALUES (', $this->db->queries[0] );
 		self::assertSame( 2, substr_count( $this->db->queries[0], "'cURL error 7'" ) );
-		self::assertStringContainsString( "it\\'s", $this->db->queries[0] );
-		self::assertStringContainsString( 'OFFSET ' . Queue::MAX_ROWS, $this->db->queries[1] );
+		self::assertStringContainsString( "it\'s", $this->db->queries[0] );
+		self::assertMatchesRegularExpression( '/\}\', 2, 1, /', $this->db->queries[0] );
+		self::assertMatchesRegularExpression( '/\}\', 0, 1, /', $this->db->queries[0] );
+		self::assertStringStartsWith( 'SELECT COUNT(*)', $this->db->queries[1] );
 		self::assertCount( 2, $this->db->queries );
 	}
 
 	public function test_push_without_error_stores_zero_attempts(): void {
-		$this->db->results['get_var'] = [ '42' ];
+		$this->db->results['get_var'] = [ '1' ];
 
 		$this->queue->push( [ [ 'action' => 'a' ] ] );
 
-		self::assertStringContainsString( ', 0, ', $this->db->queries[0] );
+		self::assertStringContainsString( ', 0, 0, ', $this->db->queries[0] );
 		self::assertStringEndsWith( ', NULL)', $this->db->queries[0] );
-		self::assertSame( 'DELETE FROM `wp_nt_action_log_queue` WHERE id <= 42', $this->db->queries[2] );
+	}
+
+	public function test_priority_ranks_anonymous_auth_noise_lowest_and_critical_highest(): void {
+		self::assertSame( Queue::PRIORITY_LOW, Queue::priority_of( [ 'category' => 'auth', 'action' => 'wp_login_failed', 'severity' => 'warning', 'actor' => [ 'login' => 'x', 'ip' => '1.1.1.1' ] ] ) );
+		self::assertSame( Queue::PRIORITY_LOW, Queue::priority_of( [ 'category' => 'content', 'severity' => 'info', 'actor' => [ 'id' => 1 ] ] ) );
+		self::assertSame( Queue::PRIORITY_NORMAL, Queue::priority_of( [ 'category' => 'auth', 'severity' => 'warning', 'actor' => [ 'id' => 1 ] ] ) );
+		self::assertSame( Queue::PRIORITY_CRITICAL, Queue::priority_of( [ 'category' => 'user', 'severity' => 'critical', 'actor' => [ 'id' => 1 ] ] ) );
+		self::assertSame( Queue::PRIORITY_CRITICAL, Queue::priority_of( [ 'level' => 'fatal' ] ) );
+		self::assertSame( Queue::PRIORITY_LOW, Queue::priority_of( [ 'level' => 'notice' ] ) );
+	}
+
+	public function test_trim_evicts_lowest_priority_first_and_records_lost_critical_events(): void {
+		$stored = [];
+		Functions\when( 'get_option' )->justReturn( [] );
+		Functions\when( 'update_option' )->alias(
+			static function ( string $name, mixed $value ) use ( &$stored ): bool {
+				$stored = $value;
+
+				return true;
+			}
+		);
+		$this->db->results['get_var']     = [ (string) ( Queue::MAX_ROWS + 3 ) ];
+		$this->db->results['get_results'] = [ [ [ 'id' => '4', 'priority' => '0' ], [ 'id' => '9', 'priority' => '0' ], [ 'id' => '2', 'priority' => '2' ] ] ];
+
+		$this->queue->push( [ [ 'action' => 'a' ] ] );
+
+		self::assertStringContainsString( 'ORDER BY priority ASC, id ASC LIMIT 3', $this->db->queries[2] );
+		self::assertSame( 'DELETE FROM `wp_nt_action_log_queue` WHERE id IN (4, 9, 2)', $this->db->queries[3] );
+		self::assertSame( 3, $stored['dropped_total'] );
+		self::assertSame( 1, $stored['evicted_critical_total'] );
 	}
 
 	public function test_returns_due_events_decoded_as_objects(): void {

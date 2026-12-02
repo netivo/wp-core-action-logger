@@ -93,10 +93,11 @@ final class ErrorPayload {
 			throw new InvalidArgumentException( sprintf( 'Unknown error level "%s".', $level ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- never rendered.
 		}
 
-		$message     = (string) Redactor::redact( mb_substr( trim( $message ), 0, 10000 ) );
+		// Call arguments in stack frames (also those embedded in a fatal's message) can hold passwords.
+		$message     = (string) Redactor::redact( mb_substr( self::strip_trace_args( trim( $message ) ), 0, 10000 ) );
 		$stack_trace = null === $stack_trace || '' === trim( $stack_trace )
 			? null
-			: (string) Redactor::redact( mb_substr( PathSanitizer::strip_in_text( $stack_trace ), 0, 20000 ) );
+			: (string) Redactor::redact( mb_substr( PathSanitizer::strip_in_text( self::strip_trace_args( $stack_trace ) ), 0, 20000 ) );
 
 		return new self(
 			self::uuid4(),
@@ -111,6 +112,39 @@ final class ErrorPayload {
 			max( 1, $occurrences ),
 			$metadata
 		);
+	}
+
+	/**
+	 * Removes the argument list from every stack frame line (`#0 file(1): Foo->bar(NULL, 'x')`
+	 * becomes `#0 file(1): Foo->bar()`), including frames whose arguments span several lines.
+	 *
+	 * @param string $text Text that may contain PHP stack frames.
+	 *
+	 * @return string
+	 */
+	public static function strip_trace_args( string $text ): string {
+		if ( false === strpos( $text, '#' ) ) {
+			return $text;
+		}
+
+		$out      = [];
+		$skipping = false;
+		foreach ( preg_split( '/\r\n|\n|\r/', $text ) ?: [] as $line ) {
+			if ( 1 === preg_match( '/^#\d+ /', $line ) ) {
+				$skipping = false;
+				$stripped = preg_replace( '/^(#\d+ (?:\[internal function\]: |.*?\(\d+\): )?[^\s(]+)\(.*$/', '$1()', $line );
+				if ( null !== $stripped && $stripped !== $line ) {
+					// An argument list that does not close on this line continues on the next ones.
+					$skipping = ! str_ends_with( rtrim( $line ), ')' );
+					$line     = $stripped;
+				}
+			} elseif ( $skipping ) {
+				continue;
+			}
+			$out[] = $line;
+		}
+
+		return implode( "\n", $out );
 	}
 
 	/**

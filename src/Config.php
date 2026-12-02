@@ -23,7 +23,9 @@ if ( ! defined( 'ABSPATH' ) ) {
  * the `netivo_action_logger_config` filter, theme options stored in the database,
  * the Netivo theme configuration (`<theme>/config/*.config.php`, key `action_logger`)
  * and finally `NETIVO_ACTION_LOGGER_*` constants. There is intentionally no writable
- * admin form.
+ * admin form. Defining `NETIVO_ACTION_LOGGER_LOCK_CONFIG` as true makes the database
+ * theme options (editable by any administrator) irrelevant for `api_url`, `api_key`
+ * and `enabled`, so only code and constants can redirect or disable logging.
  */
 final class Config {
 
@@ -47,6 +49,12 @@ final class Config {
 	 * collector (administrators skew real-user data; customers are kept).
 	 */
 	public const DEFAULT_VITALS_EXCLUDE_CAPABILITY = 'manage_options';
+
+	/**
+	 * Constant that, when true, stops database theme options from supplying the
+	 * API URL, key and enabled flag.
+	 */
+	public const LOCK_CONSTANT = 'NETIVO_ACTION_LOGGER_LOCK_CONFIG';
 
 	/**
 	 * Site token format issued by the dashboard.
@@ -118,7 +126,7 @@ final class Config {
 
 		$values = array_merge(
 			$values,
-			self::from_theme_options(),
+			self::is_locked() ? [] : self::from_theme_options(),
 			self::from_theme_config(),
 			self::from_constants()
 		);
@@ -228,6 +236,15 @@ final class Config {
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Whether theme options in the database are ignored (`NETIVO_ACTION_LOGGER_LOCK_CONFIG`).
+	 *
+	 * @return bool
+	 */
+	public static function is_locked(): bool {
+		return defined( self::LOCK_CONSTANT ) && self::to_bool( constant( self::LOCK_CONSTANT ) );
 	}
 
 	/**
@@ -455,6 +472,8 @@ final class Config {
 			$errors[] = 'API URL is not configured (NETIVO_ACTION_LOGGER_API_URL).';
 		} elseif ( ! self::is_valid_url( $this->api_url ) ) {
 			$errors[] = 'API URL must be an absolute http(s) URL.';
+		} elseif ( ! self::is_secure_enough( $this->api_url ) ) {
+			$errors[] = 'API URL must use https:// (http:// is accepted only for localhost, 127.0.0.1, ::1, *.test, *.local or a local/development environment).';
 		}
 
 		if ( '' === $this->api_key ) {
@@ -486,6 +505,29 @@ final class Config {
 		}
 
 		return substr( $this->api_key, 0, 12 ) . '…' . substr( $this->api_key, -4 );
+	}
+
+	/**
+	 * Whether the URL may carry the Bearer token: https always, plain http only
+	 * for loopback/dev hosts or a local/development WordPress environment.
+	 *
+	 * @param string $url Valid absolute http(s) URL.
+	 *
+	 * @return bool
+	 */
+	private static function is_secure_enough( string $url ): bool {
+		if ( 'https' === strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) ) ) {
+			return true;
+		}
+
+		$host = strtolower( trim( (string) wp_parse_url( $url, PHP_URL_HOST ), '[]' ) );
+		if ( in_array( $host, [ 'localhost', '127.0.0.1', '::1' ], true ) || str_ends_with( $host, '.test' ) || str_ends_with( $host, '.local' ) ) {
+			return true;
+		}
+
+		$environment = function_exists( 'wp_get_environment_type' ) ? wp_get_environment_type() : 'production';
+
+		return in_array( $environment, [ 'local', 'development' ], true );
 	}
 
 	/**

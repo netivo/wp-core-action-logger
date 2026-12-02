@@ -57,7 +57,9 @@ class QueueWorker {
 	private const TIME_BUDGET = 20;
 
 	/**
-	 * Default transient preventing overlapping runs.
+	 * Default option preventing overlapping runs. It holds the lock's start time and
+	 * is taken with add_option(), which is atomic, so cron and the admin "Send now"
+	 * button can never drain the same rows at once.
 	 */
 	public const LOCK = 'nt_action_logger_worker_lock';
 
@@ -68,7 +70,7 @@ class QueueWorker {
 	 * @param Client $client         Ingestion API client.
 	 * @param Status $status         Delivery status store.
 	 * @param string $hook           Cron hook name.
-	 * @param string $lock_key       Transient key preventing overlapping runs.
+	 * @param string $lock_key       Option name used as the run lock.
 	 * @param string $deliver_method Client method to call with a batch of events (`deliver` or `deliver_errors`).
 	 */
 	public function __construct(
@@ -142,10 +144,9 @@ class QueueWorker {
 	 * @return int Number of delivered events.
 	 */
 	public function drain(): int {
-		if ( false !== get_transient( $this->lock_key ) ) {
+		if ( ! $this->acquire_lock() ) {
 			return 0;
 		}
-		set_transient( $this->lock_key, time(), 2 * self::TIME_BUDGET );
 
 		$delivered = 0;
 		try {
@@ -183,9 +184,34 @@ class QueueWorker {
 		} catch ( Throwable $e ) {
 			unset( $e );
 		} finally {
-			delete_transient( $this->lock_key );
+			delete_option( $this->lock_key );
 		}
 
 		return $delivered;
+	}
+
+	/**
+	 * Takes the run lock. add_option() fails when the option already exists, which
+	 * makes check-and-set atomic; a lock older than its time budget is a crashed
+	 * run and is taken over.
+	 *
+	 * @return bool Whether this run owns the lock.
+	 */
+	private function acquire_lock(): bool {
+		$now = time();
+		// Non-autoloaded, so it never costs a query on ordinary page loads.
+		if ( add_option( $this->lock_key, $now, '', false ) ) {
+			return true;
+		}
+
+		$started = (int) get_option( $this->lock_key, 0 );
+		if ( $now - $started <= 2 * self::TIME_BUDGET ) {
+			return false;
+		}
+
+		// Stale: replace it, but only one contender wins the delete-then-add race.
+		delete_option( $this->lock_key );
+
+		return (bool) add_option( $this->lock_key, $now, '', false );
 	}
 }
