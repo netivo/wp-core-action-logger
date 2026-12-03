@@ -73,6 +73,14 @@ return [
 
 Priority, highest first: constants, theme configuration, `theme_options` (`action_logger_api_url`, `action_logger_api_key`, `action_logger_enabled`), then the `netivo_action_logger_config` filter.
 
+Any administrator can edit `theme_options` in the database. To make sure only code can redirect or disable logging, lock the configuration in `wp-config.php`:
+
+```php
+define( 'NETIVO_ACTION_LOGGER_LOCK_CONFIG', true );
+```
+
+With the lock, `theme_options` are ignored for `api_url`, `api_key` and `enabled`; constants, the theme configuration and the filter still apply.
+
 ### Delivery modes
 - **`shutdown`** (default): events are sent at the end of the request with a blocking request whose result is checked; failures are queued and retried by WP-Cron every 5 minutes. Under PHP-FPM or LiteSpeed the response is finished first, so visitors never wait.
 - **`queue`**: every event is queued and only WP-Cron sends. Use this on hosts without PHP-FPM (e.g. Apache mod_php), where an unreachable API could otherwise add up to `timeout` seconds to the end of a request.
@@ -93,7 +101,8 @@ See `docs/architecture/web-vitals.md` in the monorepo for the full design.
 | Filter | Purpose |
 |---|---|
 | `netivo_action_logger_config` | Lowest-priority configuration values |
-| `netivo_action_logger_ignored_post_types` | Post types the content listener skips |
+| `netivo_action_logger_tracked_post_types` | Post types the content listener logs (default: types with an admin UI or a public front end) |
+| `netivo_action_logger_ignored_post_types` | Post types the content listener skips, even when tracked |
 | `netivo_action_logger_tracked_options` | Options (name => severity) the settings listener logs |
 | `netivo_action_logger_vitals_should_load` | Return `false` to skip the Web Vitals collector on a request |
 | `netivo_action_logger_vitals_script_url` | Override the collector script URL |
