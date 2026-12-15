@@ -40,7 +40,7 @@ new \Netivo\Module\ActionLogger\Module();
 The module resolves its configuration on `after_setup_theme`. When it is disabled or misconfigured it captures nothing, and the status page explains why.
 
 ## Configuration
-Use the values from the dashboard's **Add site** dialog. In `wp-config.php` (highest priority):
+Use the values from the dashboard's **Add site** dialog (also in **Site settings → Setup**, with the key as a placeholder). In `wp-config.php` (highest priority):
 
 ```php
 define( 'NETIVO_ACTION_LOGGER_API_URL', 'https://logger.netivo.pl' );
