@@ -118,4 +118,49 @@ final class SystemListenerTest extends ListenerTestCase {
 		self::assertSame( 'core_updated', $this->last()['action'] );
 		self::assertSame( [ 'version' => [ 'old' => '6.8.3', 'new' => '6.9' ] ], $this->last()['changes'] );
 	}
+
+	public function test_logs_file_edited_in_admin_without_exposing_file_contents(): void {
+		Functions\when( 'current_user_can' )->justReturn( true );
+		$post_backup = $_POST;
+
+		try {
+			$_POST = [
+				'file'       => 'functions.php',
+				'theme'      => 'netivo-theme',
+				'newcontent' => '<?php secret_payload();',
+			];
+
+			$this->fire( 'wp_ajax_edit-theme-plugin-file' );
+
+			$event = $this->last();
+			self::assertSame( 'file_edited_in_admin', $event['action'] );
+			self::assertSame( 'critical', $event['severity'] );
+			self::assertSame( 'file', $event['entity']['type'] );
+			self::assertSame( 'functions.php', $event['entity']['title'] );
+			self::assertSame( 'netivo-theme', $event['entity']['slug'] );
+			self::assertSame( 'theme', $event['metadata']['editor_type'] );
+			self::assertArrayNotHasKey( 'changes', $event );
+			self::assertArrayNotHasKey( 'newcontent', $event['metadata'] );
+		} finally {
+			$_POST = $post_backup;
+		}
+	}
+
+	public function test_ignores_file_editor_ajax_for_unauthorized_users(): void {
+		Functions\when( 'current_user_can' )->justReturn( false );
+		$post_backup = $_POST;
+
+		try {
+			$_POST = [
+				'file'   => 'plugin.php',
+				'plugin' => 'sample/plugin.php',
+			];
+
+			$this->fire( 'wp_ajax_edit-theme-plugin-file' );
+
+			self::assertSame( [], $this->sink->events );
+		} finally {
+			$_POST = $post_backup;
+		}
+	}
 }

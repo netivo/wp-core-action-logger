@@ -70,6 +70,11 @@ return [
 | `vitals_enabled` | `NETIVO_ACTION_LOGGER_VITALS_ENABLED` | `true` | Load the Web Vitals collector on front-end pages |
 | `vitals_sample_rate` | `NETIVO_ACTION_LOGGER_VITALS_SAMPLE_RATE` | — | 0–1; overrides the dashboard sample rate (default 100 %) |
 | `vitals_exclude_capability` | `NETIVO_ACTION_LOGGER_VITALS_EXCLUDE_CAPABILITY` | `manage_options` | Logged-in users with this capability are not measured (customers are); `none` measures everyone |
+| `file_integrity_enabled` | `NETIVO_ACTION_LOGGER_FILE_INTEGRITY_ENABLED` | `false` | Opt-in daily WP-Cron SHA-256 baseline monitor for critical files |
+| `mail_tracking` | `NETIVO_ACTION_LOGGER_MAIL_TRACKING` | `true` | Log `wp_mail_failed` errors (domains + redacted error metadata only) |
+| `http_failures_enabled` | `NETIVO_ACTION_LOGGER_HTTP_FAILURES_ENABLED` | `false` | Opt-in logger for external HTTP API 5xx / 429 / transport failures |
+| `slow_request_ms` | `NETIVO_ACTION_LOGGER_SLOW_REQUEST_MS` | `0` | Opt-in threshold (ms) for `Performance\SlowRequestMonitor` (`0` = disabled) |
+| `slow_request_sample_rate` | `NETIVO_ACTION_LOGGER_SLOW_REQUEST_SAMPLE_RATE` | `1.0` | Fraction (`0`–`1`) of slow requests sampled when `slow_request_ms > 0` |
 
 Priority, highest first: constants, theme configuration, `theme_options` (`action_logger_api_url`, `action_logger_api_key`, `action_logger_enabled`), then the `netivo_action_logger_config` filter.
 
@@ -88,7 +93,7 @@ With the lock, `theme_options` are ignored for `api_url`, `api_key` and `enabled
 WP-Cron runs on page visits; on low-traffic sites consider triggering `wp-cron.php` from a system cron.
 
 ## Web Vitals
-Every public front-end page loads `assets/js/netivo-vitals.min.js` (handle `netivo-vitals`, deferred, ~4.5 KB gzip, built from `packages/vitals-collector` with Google's `web-vitals` 6.2.3). It reports LCP, INP, CLS, FCP and TTFB straight from the visitor's browser to the API with a public, write-only key, so measuring adds no PHP work beyond one script tag.
+Every public front-end page loads `assets/js/netivo-vitals.min.js` (handle `netivo-vitals`, deferred, ~5.7 KB gzip, built from `packages/vitals-collector` with Google's `web-vitals` 6.2.3). It reports LCP, INP, CLS, FCP and TTFB—and opt-in browser JS errors when enabled in the dashboard—straight from the visitor's browser to the API with a public, write-only key, so measuring adds no PHP work beyond one script tag.
 
 - No extra configuration: a twice-daily WP-Cron job fetches the public key and sample rate from the API with the site token (`wp action-logger vitals-config --refresh` does it immediately). Until then the script is not printed.
 - Logged-in administrators (`manage_options`) are not measured; WooCommerce customers and other visitors are.
@@ -106,6 +111,9 @@ See `docs/architecture/web-vitals.md` in the monorepo for the full design.
 | `netivo_action_logger_tracked_options` | Options (name => severity) the settings listener logs |
 | `netivo_action_logger_vitals_should_load` | Return `false` to skip the Web Vitals collector on a request |
 | `netivo_action_logger_vitals_script_url` | Override the collector script URL |
+| `netivo_action_logger_file_integrity_paths` | Customize file paths hashed by `Security\FileIntegrityMonitor` |
+| `netivo_action_logger_mail_failed_severity` | Customize severity assigned to `mail_send_failed` events |
+| `netivo_action_logger_ignored_http_hosts` | Hostnames excluded from `HttpFailureListener` logging |
 
 ## Development
 ```bash

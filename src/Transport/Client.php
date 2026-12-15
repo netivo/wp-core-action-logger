@@ -71,6 +71,31 @@ class Client {
 	}
 
 	/**
+	 * Sends one WP-Cron / Action Scheduler health snapshot to the API.
+	 *
+	 * @param array<string, mixed> $snapshot Serialized health snapshot payload.
+	 *
+	 * @return DeliveryResult
+	 */
+	public function send_health( array $snapshot ): DeliveryResult {
+		return $this->post_json( $this->config->health_endpoint(), $snapshot );
+	}
+
+	/**
+	 * Sends slow request diagnostics batches to the API.
+	 *
+	 * @param array<int, array<string, mixed>> $requests Slow request sample rows.
+	 *
+	 * @return DeliveryResult
+	 */
+	public function send_slow_requests( array $requests ): DeliveryResult {
+		return $this->post_json(
+			$this->config->slow_requests_endpoint(),
+			[ 'requests' => array_values( $requests ) ]
+		);
+	}
+
+	/**
 	 * Sends audit events and sorts their keys by outcome. When the API rejects a
 	 * batch, it is bisected so that only the events it actually refuses are given up.
 	 *
@@ -143,12 +168,25 @@ class Client {
 	 * @return DeliveryResult
 	 */
 	private function post( string $endpoint, string $key, array $items ): DeliveryResult {
-		$body = wp_json_encode(
+		return $this->post_json(
+			$endpoint,
 			[
 				'system_type' => 'wordpress',
 				$key          => array_values( $items ),
 			]
 		);
+	}
+
+	/**
+	 * POSTs one JSON payload to an ingestion endpoint and classifies the HTTP outcome.
+	 *
+	 * @param string               $endpoint Full ingestion endpoint URL.
+	 * @param array<string, mixed> $payload  Serializable JSON body.
+	 *
+	 * @return DeliveryResult
+	 */
+	private function post_json( string $endpoint, array $payload ): DeliveryResult {
+		$body = wp_json_encode( $payload );
 		if ( false === $body ) {
 			return new DeliveryResult( DeliveryResult::REJECTED, null, 'Events could not be encoded as JSON.' );
 		}

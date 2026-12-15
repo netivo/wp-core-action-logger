@@ -74,6 +74,11 @@ final class Config {
 		'vitals_enabled'            => 'NETIVO_ACTION_LOGGER_VITALS_ENABLED',
 		'vitals_sample_rate'        => 'NETIVO_ACTION_LOGGER_VITALS_SAMPLE_RATE',
 		'vitals_exclude_capability' => 'NETIVO_ACTION_LOGGER_VITALS_EXCLUDE_CAPABILITY',
+		'file_integrity_enabled'    => 'NETIVO_ACTION_LOGGER_FILE_INTEGRITY_ENABLED',
+		'mail_tracking'             => 'NETIVO_ACTION_LOGGER_MAIL_TRACKING',
+		'http_failures_enabled'     => 'NETIVO_ACTION_LOGGER_HTTP_FAILURES_ENABLED',
+		'slow_request_ms'           => 'NETIVO_ACTION_LOGGER_SLOW_REQUEST_MS',
+		'slow_request_sample_rate'  => 'NETIVO_ACTION_LOGGER_SLOW_REQUEST_SAMPLE_RATE',
 	];
 
 	/**
@@ -97,6 +102,11 @@ final class Config {
 	 * @param bool       $vitals_enabled            Whether the Web Vitals collector may load on front-end pages.
 	 * @param float|null $vitals_sample_rate        Local sample rate (0-1); null defers to the dashboard value.
 	 * @param string     $vitals_exclude_capability Capability whose logged-in holders are not measured ('' = measure everyone).
+	 * @param bool       $file_integrity_enabled    Whether the daily file integrity monitor is enabled.
+	 * @param bool       $mail_tracking             Whether outgoing `wp_mail_failed` tracking is enabled.
+	 * @param bool       $http_failures_enabled     Whether outbound `http_api_debug` failure tracking is enabled.
+	 * @param int        $slow_request_ms           Slow request threshold in ms (0 = disabled).
+	 * @param float      $slow_request_sample_rate  Slow request sampling rate (0-1).
 	 */
 	public function __construct(
 		private readonly string $api_url,
@@ -107,7 +117,12 @@ final class Config {
 		private readonly array $trusted_proxies,
 		private readonly bool $vitals_enabled = true,
 		private readonly ?float $vitals_sample_rate = null,
-		private readonly string $vitals_exclude_capability = self::DEFAULT_VITALS_EXCLUDE_CAPABILITY
+		private readonly string $vitals_exclude_capability = self::DEFAULT_VITALS_EXCLUDE_CAPABILITY,
+		private readonly bool $file_integrity_enabled = false,
+		private readonly bool $mail_tracking = true,
+		private readonly bool $http_failures_enabled = false,
+		private readonly int $slow_request_ms = 0,
+		private readonly float $slow_request_sample_rate = 1.0
 	) {
 	}
 
@@ -166,7 +181,12 @@ final class Config {
 			$proxies,
 			self::to_bool( $values['vitals_enabled'] ?? true ),
 			self::to_rate( $values['vitals_sample_rate'] ?? null ),
-			self::to_capability( $values['vitals_exclude_capability'] ?? self::DEFAULT_VITALS_EXCLUDE_CAPABILITY )
+			self::to_capability( $values['vitals_exclude_capability'] ?? self::DEFAULT_VITALS_EXCLUDE_CAPABILITY ),
+			self::to_bool( $values['file_integrity_enabled'] ?? false ),
+			self::to_bool( $values['mail_tracking'] ?? true ),
+			self::to_bool( $values['http_failures_enabled'] ?? false ),
+			max( 0, is_numeric( $values['slow_request_ms'] ?? null ) ? (int) $values['slow_request_ms'] : 0 ),
+			self::to_rate( $values['slow_request_sample_rate'] ?? 1.0 ) ?? 1.0
 		);
 	}
 
@@ -217,6 +237,11 @@ final class Config {
 			'vitals_enabled'            => true,
 			'vitals_sample_rate'        => null,
 			'vitals_exclude_capability' => self::DEFAULT_VITALS_EXCLUDE_CAPABILITY,
+			'file_integrity_enabled'    => false,
+			'mail_tracking'             => true,
+			'http_failures_enabled'     => false,
+			'slow_request_ms'           => 0,
+			'slow_request_sample_rate'  => 1.0,
 		];
 	}
 
@@ -416,6 +441,33 @@ final class Config {
 	}
 
 	/**
+	 * Full URL of the background health snapshot endpoint.
+	 *
+	 * @return string
+	 */
+	public function health_endpoint(): string {
+		return $this->endpoint() . '/health';
+	}
+
+	/**
+	 * Full URL of the public browser JS error beacon endpoint.
+	 *
+	 * @return string
+	 */
+	public function browser_errors_endpoint(): string {
+		return $this->endpoint() . '/browser-errors';
+	}
+
+	/**
+	 * Full URL of the slow server request telemetry endpoint.
+	 *
+	 * @return string
+	 */
+	public function slow_requests_endpoint(): string {
+		return $this->endpoint() . '/slow-requests';
+	}
+
+	/**
 	 * Full URL of the public Web Vitals beacon endpoint browsers post to.
 	 *
 	 * @return string
@@ -458,6 +510,51 @@ final class Config {
 	 */
 	public function vitals_exclude_capability(): string {
 		return $this->vitals_exclude_capability;
+	}
+
+	/**
+	 * Whether the opt-in daily file integrity monitor is enabled.
+	 *
+	 * @return bool
+	 */
+	public function file_integrity_enabled(): bool {
+		return $this->file_integrity_enabled;
+	}
+
+	/**
+	 * Whether outgoing `wp_mail_failed` tracking is enabled.
+	 *
+	 * @return bool
+	 */
+	public function mail_tracking_enabled(): bool {
+		return $this->mail_tracking;
+	}
+
+	/**
+	 * Whether outbound `http_api_debug` failure tracking is enabled.
+	 *
+	 * @return bool
+	 */
+	public function http_failures_enabled(): bool {
+		return $this->http_failures_enabled;
+	}
+
+	/**
+	 * Slow request threshold in milliseconds (0 = disabled).
+	 *
+	 * @return int
+	 */
+	public function slow_request_ms(): int {
+		return $this->slow_request_ms;
+	}
+
+	/**
+	 * Slow request sampling rate (0-1).
+	 *
+	 * @return float
+	 */
+	public function slow_request_sample_rate(): float {
+		return $this->slow_request_sample_rate;
 	}
 
 	/**

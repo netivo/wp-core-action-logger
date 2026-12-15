@@ -92,7 +92,7 @@ class Collector {
 	/**
 	 * Inline configuration for this request, or null when the collector must not load.
 	 *
-	 * @return array{endpoint: string, key: string, sampleRate: float, pageType: string, pageId?: int}|null
+	 * @return array{endpoint: string, key: string, sampleRate: float, pageType: string, pageId?: int, captureJsErrors?: bool, errorEndpoint?: string}|null
 	 */
 	public function settings(): ?array {
 		if ( ! $this->config->vitals_enabled() || ! $this->is_measurable_request() ) {
@@ -120,6 +120,10 @@ class Collector {
 			'sampleRate' => $this->config->vitals_sample_rate() ?? $remote['sample_rate'],
 			'pageType'   => $context['type'],
 		];
+		if ( ! empty( $remote['capture_js_errors'] ) ) {
+			$settings['captureJsErrors'] = true;
+			$settings['errorEndpoint']   = $this->config->browser_errors_endpoint();
+		}
 		if ( $context['id'] > 0 ) {
 			$settings['pageId'] = $context['id'];
 		}

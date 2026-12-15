@@ -57,6 +57,13 @@ class QueueWorker {
 	private const TIME_BUDGET = 20;
 
 	/**
+	 * Optional callbacks invoked after each cron drain cycle.
+	 *
+	 * @var callable[]
+	 */
+	private array $after_run = [];
+
+	/**
 	 * Default option preventing overlapping runs. It holds the lock's start time and
 	 * is taken with add_option(), which is atomic, so cron and the admin "Send now"
 	 * button can never drain the same rows at once.
@@ -136,6 +143,24 @@ class QueueWorker {
 	 */
 	public function run(): void {
 		$this->drain();
+		foreach ( $this->after_run as $callback ) {
+			try {
+				$callback();
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
+	}
+
+	/**
+	 * Registers a callback executed after each cron `run()`.
+	 *
+	 * @param callable $callback Callback receiving no arguments.
+	 *
+	 * @return void
+	 */
+	public function after_run( callable $callback ): void {
+		$this->after_run[] = $callback;
 	}
 
 	/**

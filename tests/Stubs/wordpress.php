@@ -10,10 +10,15 @@ if ( ! class_exists( 'WP_Error' ) ) {
 	class WP_Error {
 		/** @var array<string, string[]> */
 		public array $errors = [];
+		/** @var array<string, mixed> */
+		public array $error_data = [];
 
-		public function __construct( string $code = '', string $message = '' ) {
+		public function __construct( string $code = '', string $message = '', mixed $data = '' ) {
 			if ( '' !== $code ) {
 				$this->errors[ $code ][] = $message;
+				if ( '' !== $data ) {
+					$this->error_data[ $code ] = $data;
+				}
 			}
 		}
 
@@ -25,6 +30,14 @@ if ( ! class_exists( 'WP_Error' ) ) {
 			$code = $this->get_error_code();
 
 			return $this->errors[ $code ][0] ?? '';
+		}
+
+		public function get_error_data( string $code = '' ): mixed {
+			if ( '' === $code ) {
+				$code = $this->get_error_code();
+			}
+
+			return $this->error_data[ $code ] ?? null;
 		}
 	}
 }

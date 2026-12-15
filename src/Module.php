@@ -14,13 +14,18 @@ use Netivo\Module\ActionLogger\ErrorLog\FileScanner;
 use Netivo\Module\ActionLogger\ErrorLog\FileTailer;
 use Netivo\Module\ActionLogger\ErrorLog\LogParser;
 use Netivo\Module\ActionLogger\ErrorLog\RuntimeInterceptor;
+use Netivo\Module\ActionLogger\Health\CronMonitor;
 use Netivo\Module\ActionLogger\Listeners\AbstractListener;
 use Netivo\Module\ActionLogger\Listeners\AuthListener;
 use Netivo\Module\ActionLogger\Listeners\ContentListener;
+use Netivo\Module\ActionLogger\Listeners\HttpFailureListener;
+use Netivo\Module\ActionLogger\Listeners\MailListener;
 use Netivo\Module\ActionLogger\Listeners\SettingsListener;
 use Netivo\Module\ActionLogger\Listeners\SystemListener;
 use Netivo\Module\ActionLogger\Listeners\UserListener;
 use Netivo\Module\ActionLogger\Listeners\WooCommerceListener;
+use Netivo\Module\ActionLogger\Performance\SlowRequestMonitor;
+use Netivo\Module\ActionLogger\Security\FileIntegrityMonitor;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\Dispatcher;
 use Netivo\Module\ActionLogger\Transport\ErrorDispatcher;
@@ -140,6 +145,13 @@ class Module {
 	private ?VitalsRemoteConfig $vitals_remote = null;
 
 	/**
+	 * Opt-in daily file integrity monitor.
+	 *
+	 * @var FileIntegrityMonitor|null
+	 */
+	private ?FileIntegrityMonitor $file_integrity = null;
+
+	/**
 	 * Module constructor.
 	 *
 	 * @param Config|null $config Configuration to use instead of resolving it (mainly for tests).
@@ -199,6 +211,7 @@ class Module {
 				$this->worker->unschedule();
 				$this->error_worker->unschedule();
 				$this->error_collector->unschedule();
+				wp_clear_scheduled_hook( FileIntegrityMonitor::HOOK );
 				$this->boot_vitals( $config );
 				$this->boot_admin();
 
@@ -208,6 +221,7 @@ class Module {
 			$this->worker->schedule();
 			$this->error_worker->schedule();
 			$this->error_collector->schedule();
+			$this->worker->after_run( [ new CronMonitor( $this->client ), 'run' ] );
 
 			$this->dispatcher      = new Dispatcher( $config, $this->queue, $this->client, $this->status );
 			$this->error_dispatcher = new ErrorDispatcher( $config, $this->error_queue, $this->client, $this->status );
@@ -216,12 +230,21 @@ class Module {
 				$listener->register();
 			}
 
+			$this->file_integrity = new FileIntegrityMonitor( $this->dispatcher );
+			$this->file_integrity->register();
+			if ( $config->file_integrity_enabled() ) {
+				$this->file_integrity->schedule();
+			} elseif ( false !== wp_next_scheduled( FileIntegrityMonitor::HOOK ) ) {
+				$this->file_integrity->unschedule();
+			}
+
 			( new RuntimeInterceptor(
 				$this->error_dispatcher,
 				[ [ $this->error_dispatcher, 'flush_to_queue' ], [ $this->dispatcher, 'flush_to_queue' ] ]
 			) )->register();
 
 			$this->boot_vitals( $config );
+			( new SlowRequestMonitor( $config, $this->client, $this->vitals_collector ) )->register();
 			$this->boot_admin();
 		} catch ( Throwable $e ) {
 			// The host site must never break because of audit logging.
@@ -249,6 +272,12 @@ class Module {
 		// Plugins are loaded before after_setup_theme, so WooCommerce is detectable here.
 		if ( class_exists( 'WooCommerce' ) ) {
 			$listeners[] = new WooCommerceListener( $sink, $config );
+		}
+		if ( $config->mail_tracking_enabled() ) {
+			$listeners[] = new MailListener( $sink, $config );
+		}
+		if ( $config->http_failures_enabled() ) {
+			$listeners[] = new HttpFailureListener( $sink, $config );
 		}
 
 		return $listeners;
@@ -293,7 +322,8 @@ class Module {
 			}
 
 			$this->vitals_remote->schedule();
-			( new VitalsCollector( $config, $this->vitals_remote, $this->vitals_script_url() ) )->register();
+			$this->vitals_collector = new VitalsCollector( $config, $this->vitals_remote, $this->vitals_script_url() );
+			$this->vitals_collector->register();
 		} catch ( Throwable $e ) {
 			unset( $e );
 		}
@@ -308,6 +338,13 @@ class Module {
 	protected function vitals_script_url(): string {
 		return AssetUrl::resolve( dirname( __DIR__ ) . '/assets/js/' . VitalsCollector::HANDLE . '.min.js' );
 	}
+
+	/**
+	 * Front-end Web Vitals collector when enabled.
+	 *
+	 * @var VitalsCollector|null
+	 */
+	private ?VitalsCollector $vitals_collector = null;
 
 	/**
 	 * Attaches the admin status page.

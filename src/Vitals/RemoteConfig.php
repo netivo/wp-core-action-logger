@@ -109,12 +109,13 @@ class RemoteConfig {
 		if ( 200 === $status && is_array( $body ) && $this->is_valid( $body ) ) {
 			$this->save(
 				[
-					'enabled'         => (bool) $body['enabled'],
-					'public_key'      => (string) $body['public_key'],
-					'sample_rate'     => max( 0.0, min( 1.0, (float) $body['sample_rate'] ) ),
-					'fetched_at'      => $now,
-					'last_attempt_at' => $now,
-					'last_error'      => '',
+					'enabled'           => (bool) $body['enabled'],
+					'capture_js_errors' => ! empty( $body['capture_js_errors'] ),
+					'public_key'        => (string) $body['public_key'],
+					'sample_rate'       => max( 0.0, min( 1.0, (float) $body['sample_rate'] ) ),
+					'fetched_at'        => $now,
+					'last_attempt_at'   => $now,
+					'last_error'        => '',
 				]
 			);
 
@@ -135,7 +136,7 @@ class RemoteConfig {
 	/**
 	 * Settings the collector needs, or null when it must not load.
 	 *
-	 * @return array{public_key: string, sample_rate: float}|null
+	 * @return array{public_key: string, sample_rate: float, capture_js_errors: bool}|null
 	 */
 	public function active(): ?array {
 		$stored = $this->stored();
@@ -144,27 +145,29 @@ class RemoteConfig {
 		}
 
 		return [
-			'public_key'  => $stored['public_key'],
-			'sample_rate' => $stored['sample_rate'],
+			'public_key'        => $stored['public_key'],
+			'sample_rate'       => $stored['sample_rate'],
+			'capture_js_errors' => $stored['capture_js_errors'],
 		];
 	}
 
 	/**
 	 * Cached settings with defaults, for the status page and CLI.
 	 *
-	 * @return array{enabled: bool, public_key: string, sample_rate: float, fetched_at: int, last_attempt_at: int, last_error: string}
+	 * @return array{enabled: bool, capture_js_errors: bool, public_key: string, sample_rate: float, fetched_at: int, last_attempt_at: int, last_error: string}
 	 */
 	public function stored(): array {
 		$value = get_option( self::OPTION, [] );
 		$value = is_array( $value ) ? $value : [];
 
 		return [
-			'enabled'         => isset( $value['enabled'] ) && true === $value['enabled'],
-			'public_key'      => isset( $value['public_key'] ) && is_string( $value['public_key'] ) ? $value['public_key'] : '',
-			'sample_rate'     => isset( $value['sample_rate'] ) && is_numeric( $value['sample_rate'] ) ? (float) $value['sample_rate'] : 1.0,
-			'fetched_at'      => isset( $value['fetched_at'] ) ? (int) $value['fetched_at'] : 0,
-			'last_attempt_at' => isset( $value['last_attempt_at'] ) ? (int) $value['last_attempt_at'] : 0,
-			'last_error'      => isset( $value['last_error'] ) && is_string( $value['last_error'] ) ? $value['last_error'] : '',
+			'enabled'           => isset( $value['enabled'] ) && true === $value['enabled'],
+			'capture_js_errors' => isset( $value['capture_js_errors'] ) && true === $value['capture_js_errors'],
+			'public_key'        => isset( $value['public_key'] ) && is_string( $value['public_key'] ) ? $value['public_key'] : '',
+			'sample_rate'       => isset( $value['sample_rate'] ) && is_numeric( $value['sample_rate'] ) ? (float) $value['sample_rate'] : 1.0,
+			'fetched_at'        => isset( $value['fetched_at'] ) ? (int) $value['fetched_at'] : 0,
+			'last_attempt_at'   => isset( $value['last_attempt_at'] ) ? (int) $value['last_attempt_at'] : 0,
+			'last_error'        => isset( $value['last_error'] ) && is_string( $value['last_error'] ) ? $value['last_error'] : '',
 		];
 	}
 

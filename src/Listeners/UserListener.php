@@ -34,6 +34,14 @@ class UserListener extends AbstractListener {
 	private const PRIVILEGED_ROLES = [ 'administrator', 'shop_manager' ];
 
 	/**
+	 * User IDs whose role/account creation was already handled in this request,
+	 * so subsequent wp_capabilities meta updates are not double-logged.
+	 *
+	 * @var array<int, bool>
+	 */
+	private array $handled_role_users = [];
+
+	/**
 	 * Hooks the listener into WordPress.
 	 *
 	 * @return void
@@ -43,6 +51,9 @@ class UserListener extends AbstractListener {
 		$this->on( 'profile_update', 'profile_updated', 10, 2 );
 		$this->on( 'set_user_role', 'role_changed', 10, 3 );
 		$this->on( 'delete_user', 'user_deleted', 10, 3 );
+		$this->on( 'added_user_meta', 'user_meta_added', 10, 4 );
+		$this->on( 'updated_user_meta', 'user_meta_updated', 10, 4 );
+		$this->on( 'deleted_user_meta', 'user_meta_deleted', 10, 4 );
 	}
 
 	/**
@@ -55,7 +66,8 @@ class UserListener extends AbstractListener {
 	 * @return void
 	 */
 	public function user_registered( int $user_id, array $userdata = [] ): void {
-		$user = get_userdata( $user_id );
+		$this->handled_role_users[ $user_id ] = true;
+		$user                                 = get_userdata( $user_id );
 		if ( ! $user instanceof WP_User ) {
 			return;
 		}
@@ -115,6 +127,7 @@ class UserListener extends AbstractListener {
 	 * @return void
 	 */
 	public function role_changed( int $user_id, string $role, array $old_roles = [] ): void {
+		$this->handled_role_users[ $user_id ] = true;
 		if ( [] === $old_roles || [ $role ] === array_values( $old_roles ) ) {
 			return;
 		}
@@ -158,6 +171,97 @@ class UserListener extends AbstractListener {
 		}
 
 		$this->log( 'user', 'user_deleted', $entity, null, $metadata, 'warning' );
+	}
+
+	/**
+	 * User capability or user_level meta added directly outside set_user_role().
+	 *
+	 * @param int    $meta_id    Meta ID.
+	 * @param int    $user_id    Target user ID.
+	 * @param string $meta_key   Meta key.
+	 * @param mixed  $meta_value Meta value.
+	 *
+	 * @return void
+	 */
+	public function user_meta_added( int $meta_id, int $user_id, string $meta_key, mixed $meta_value = null ): void {
+		unset( $meta_id );
+		$this->handle_capability_meta_change( $user_id, $meta_key, $meta_value, 'added' );
+	}
+
+	/**
+	 * User capability or user_level meta updated directly outside set_user_role().
+	 *
+	 * @param int    $meta_id    Meta ID.
+	 * @param int    $user_id    Target user ID.
+	 * @param string $meta_key   Meta key.
+	 * @param mixed  $meta_value Meta value.
+	 *
+	 * @return void
+	 */
+	public function user_meta_updated( int $meta_id, int $user_id, string $meta_key, mixed $meta_value = null ): void {
+		unset( $meta_id );
+		$this->handle_capability_meta_change( $user_id, $meta_key, $meta_value, 'updated' );
+	}
+
+	/**
+	 * User capability or user_level meta deleted directly outside set_user_role().
+	 *
+	 * @param int[]  $meta_ids   Deleted meta IDs.
+	 * @param int    $user_id    Target user ID.
+	 * @param string $meta_key   Meta key.
+	 * @param mixed  $meta_value Meta value.
+	 *
+	 * @return void
+	 */
+	public function user_meta_deleted( array $meta_ids, int $user_id, string $meta_key, mixed $meta_value = null ): void {
+		unset( $meta_ids );
+		$this->handle_capability_meta_change( $user_id, $meta_key, $meta_value, 'deleted' );
+	}
+
+	/**
+	 * Emits `user_capabilities_modified` when capability/level meta changes without `set_user_role`.
+	 *
+	 * @param int    $user_id    Target user ID.
+	 * @param string $meta_key   Meta key.
+	 * @param mixed  $meta_value Meta value.
+	 * @param string $operation  `added`, `updated`, or `deleted`.
+	 *
+	 * @return void
+	 */
+	private function handle_capability_meta_change( int $user_id, string $meta_key, mixed $meta_value, string $operation ): void {
+		if ( 1 !== preg_match( '/(?:^|_)(?:capabilities|user_level)$/', $meta_key ) ) {
+			return;
+		}
+		if ( isset( $this->handled_role_users[ $user_id ] ) ) {
+			return;
+		}
+
+		$user   = get_userdata( $user_id );
+		$entity = $user instanceof WP_User ? $this->user_entity( $user ) : [
+			'type' => 'user',
+			'id'   => $user_id,
+		];
+
+		$summary = null;
+		if ( is_array( $meta_value ) ) {
+			$summary = array_keys( array_filter( $meta_value ) );
+		} elseif ( is_scalar( $meta_value ) ) {
+			$summary = (string) $meta_value;
+		}
+
+		$this->log(
+			'user',
+			'user_capabilities_modified',
+			$entity,
+			null,
+			[
+				// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- Event metadata payload key, not a database query.
+				'meta_key'  => $meta_key,
+				'operation' => $operation,
+				'value'     => $summary,
+			],
+			'critical'
+		);
 	}
 
 	/**

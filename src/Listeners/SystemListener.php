@@ -64,6 +64,7 @@ class SystemListener extends AbstractListener {
 		$this->observe( 'upgrader_pre_install', 'before_install', 10, 2 );
 		$this->on( 'upgrader_process_complete', 'upgrade_completed', 10, 2 );
 		$this->on( '_core_updated_successfully', 'core_updated' );
+		$this->on( 'wp_ajax_edit-theme-plugin-file', 'file_editor_saved', 1 );
 	}
 
 	/**
@@ -230,6 +231,44 @@ class SystemListener extends AbstractListener {
 				$this->updated( 'theme', $stylesheet, (string) $theme->get( 'Version' ), $this->theme_entity( $theme ) );
 			}
 		}
+	}
+
+	/**
+	 * Built-in WordPress theme/plugin file editor save attempt.
+	 *
+	 * @return void
+	 */
+	public function file_editor_saved(): void {
+		if ( ! current_user_can( 'edit_themes' ) && ! current_user_can( 'edit_plugins' ) ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Observes core's AJAX handler before core verifies its nonce and terminates; file contents are never read.
+		$file = isset( $_POST['file'] ) && is_string( $_POST['file'] ) ? sanitize_text_field( wp_unslash( $_POST['file'] ) ) : '';
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Same as above.
+		$theme = isset( $_POST['theme'] ) && is_string( $_POST['theme'] ) ? sanitize_text_field( wp_unslash( $_POST['theme'] ) ) : '';
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Same as above.
+		$plugin = isset( $_POST['plugin'] ) && is_string( $_POST['plugin'] ) ? sanitize_text_field( wp_unslash( $_POST['plugin'] ) ) : '';
+
+		if ( '' === $file ) {
+			return;
+		}
+
+		$editor_type = '' !== $plugin ? 'plugin' : 'theme';
+		$slug        = '' !== $plugin ? $plugin : $theme;
+
+		$this->log(
+			'system',
+			'file_edited_in_admin',
+			[
+				'type'  => 'file',
+				'title' => $file,
+				'slug'  => $slug,
+			],
+			null,
+			[ 'editor_type' => $editor_type ],
+			'critical'
+		);
 	}
 
 	/**

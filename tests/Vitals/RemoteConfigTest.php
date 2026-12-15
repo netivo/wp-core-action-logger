@@ -53,7 +53,14 @@ final class RemoteConfigTest extends TestCase {
 		);
 
 		self::assertTrue( $remote->refresh() );
-		self::assertSame( [ 'public_key' => self::PUBLIC_KEY, 'sample_rate' => 0.5 ], $remote->active() );
+		self::assertSame(
+			[
+				'public_key'        => self::PUBLIC_KEY,
+				'sample_rate'       => 0.5,
+				'capture_js_errors' => false,
+			],
+			$remote->active()
+		);
 		self::assertGreaterThan( 0, $remote->stored()['fetched_at'] );
 	}
 

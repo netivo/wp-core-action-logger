@@ -119,4 +119,37 @@ final class UserListenerTest extends ListenerTestCase {
 		self::assertSame( 1, $event['metadata']['reassign'] );
 		self::assertSame( [ 'editor' ], $event['metadata']['roles'] );
 	}
+
+	public function test_direct_capability_and_user_level_meta_changes_are_critical(): void {
+		Functions\when( 'get_userdata' )->justReturn( self::user() );
+
+		$this->fire( 'added_user_meta', 1, 12, 'wp_capabilities', [ 'administrator' => true ] );
+		$this->fire( 'updated_user_meta', 2, 12, 'wp_user_level', 10 );
+		$this->fire( 'deleted_user_meta', [ 3 ], 12, 'wp_2_capabilities', null );
+		$this->fire( 'updated_user_meta', 4, 12, 'nickname', 'anna' );
+
+		self::assertCount( 3, $this->sink->events );
+		self::assertSame( 'user_capabilities_modified', $this->sink->events[0]->action() );
+		self::assertSame( 'critical', $this->sink->events[0]->severity() );
+		self::assertSame( 'wp_capabilities', $this->sink->events[0]->metadata()['meta_key'] );
+		self::assertSame( 'added', $this->sink->events[0]->metadata()['operation'] );
+		self::assertSame( [ 'administrator' ], $this->sink->events[0]->metadata()['value'] );
+
+		self::assertSame( 'wp_user_level', $this->sink->events[1]->metadata()['meta_key'] );
+		self::assertSame( '10', $this->sink->events[1]->metadata()['value'] );
+
+		self::assertSame( 'deleted', $this->sink->events[2]->metadata()['operation'] );
+	}
+
+	public function test_capability_meta_change_is_skipped_when_set_user_role_or_register_already_handled_user(): void {
+		Functions\when( 'get_userdata' )->justReturn( self::user() );
+
+		$this->fire( 'set_user_role', 12, 'administrator', [ 'subscriber' ] );
+		$this->fire( 'updated_user_meta', 5, 12, 'wp_capabilities', [ 'administrator' => true ] );
+
+		$this->fire( 'user_register', 19 );
+		$this->fire( 'added_user_meta', 6, 19, 'wp_capabilities', [ 'subscriber' => true ] );
+
+		self::assertSame( [ 'user_role_changed', 'user_created' ], $this->sink->actions() );
+	}
 }

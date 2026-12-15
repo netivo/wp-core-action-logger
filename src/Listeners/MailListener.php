@@ -1,0 +1,180 @@
+<?php
+/**
+ * Created by Netivo for wp-core-action-logger
+ *
+ * @package Netivo\Module\ActionLogger
+ */
+
+namespace Netivo\Module\ActionLogger\Listeners;
+
+use Netivo\Module\ActionLogger\Payload\EventPayload;
+use Netivo\Module\ActionLogger\Payload\Redactor;
+use WP_Error;
+
+if ( ! defined( 'ABSPATH' ) ) {
+	header( 'HTTP/1.0 403 Forbidden' );
+	exit;
+}
+
+/**
+ * Class MailListener
+ *
+ * Captures `wp_mail_failed` events to detect silent SMTP/mailer outages without
+ * ever storing recipient local-parts or message bodies (only unique recipient
+ * domains and sanitized subject + error code/message).
+ */
+class MailListener extends AbstractListener {
+
+	/**
+	 * Transient tracking recent mail failure count for burst severity escalation.
+	 */
+	public const FAILURE_WINDOW_TRANSIENT = 'nt_action_logger_mail_fail_window';
+
+	/**
+	 * Maximum subject length recorded on the entity title.
+	 */
+	private const MAX_SUBJECT_LENGTH = 120;
+
+	/**
+	 * Maximum error message length stored in metadata.
+	 */
+	private const MAX_ERROR_LENGTH = 500;
+
+	/**
+	 * Sliding window duration (seconds) for severity auto-escalation.
+	 */
+	private const ESCALATION_WINDOW_SECONDS = 600;
+
+	/**
+	 * Failure count inside the sliding window that escalates severity to `critical`.
+	 */
+	private const ESCALATION_THRESHOLD = 3;
+
+	/**
+	 * Registers outgoing mail failure hooks.
+	 *
+	 * @return void
+	 */
+	public function register(): void {
+		$this->on( 'wp_mail_failed', 'mail_failed', 10, 1 );
+	}
+
+	/**
+	 * Handles `wp_mail_failed` (`WP_Error $error`).
+	 *
+	 * @param mixed $error WordPress error describing the failed mail send.
+	 *
+	 * @return void
+	 */
+	public function mail_failed( mixed $error ): void {
+		if ( ! $error instanceof WP_Error ) {
+			return;
+		}
+
+		$data       = $error->get_error_data();
+		$error_data = is_array( $data ) ? $data : [];
+
+		$raw_subject = isset( $error_data['subject'] ) && is_string( $error_data['subject'] )
+			? sanitize_text_field( $error_data['subject'] )
+			: '';
+		$subject     = '' !== $raw_subject
+			? $this->truncate( Redactor::mask_credentials( $raw_subject ), self::MAX_SUBJECT_LENGTH )
+			: '(no subject)';
+
+		$recipients = $this->extract_recipient_domains( $error_data['to'] ?? [] );
+		$message    = $this->truncate( Redactor::mask_credentials( sanitize_text_field( $error->get_error_message() ) ), self::MAX_ERROR_LENGTH );
+
+		$metadata = [
+			'error_code'        => (string) $error->get_error_code(),
+			'error_message'     => $message,
+			'recipient_count'   => $recipients['count'],
+			'recipient_domains' => $recipients['domains'],
+			'context'           => $this->context(),
+		];
+
+		if ( isset( $error_data['phpmailer_exception_code'] ) && ( is_int( $error_data['phpmailer_exception_code'] ) || is_string( $error_data['phpmailer_exception_code'] ) ) ) {
+			$metadata['phpmailer_exception_code'] = (string) $error_data['phpmailer_exception_code'];
+		}
+
+		$severity = $this->resolve_severity( $error );
+
+		$this->log(
+			'system',
+			'mail_send_failed',
+			[
+				'type'  => 'mail',
+				'title' => $subject,
+			],
+			null,
+			$metadata,
+			$severity
+		);
+	}
+
+	/**
+	 * Extracts recipient count and deduplicated lowercase domains, stripping local-parts.
+	 *
+	 * @param mixed $raw_to Recipient list from `wp_mail_failed` error data.
+	 *
+	 * @return array{count: int, domains: string[]}
+	 */
+	private function extract_recipient_domains( mixed $raw_to ): array {
+		if ( is_string( $raw_to ) ) {
+			$items = array_filter( array_map( 'trim', explode( ',', $raw_to ) ) );
+		} elseif ( is_array( $raw_to ) ) {
+			$items = array_values( array_filter( $raw_to, 'is_string' ) );
+		} else {
+			return [
+				'count'   => 0,
+				'domains' => [],
+			];
+		}
+
+		$domains = [];
+		foreach ( $items as $entry ) {
+			$at_pos = strrpos( $entry, '@' );
+			if ( false === $at_pos ) {
+				continue;
+			}
+			$domain = strtolower( trim( substr( $entry, $at_pos + 1 ), " \t\n\r\0\x0B<>" ) );
+			if ( '' !== $domain ) {
+				$domains[ $domain ] = true;
+			}
+		}
+
+		return [
+			'count'   => count( $items ),
+			'domains' => array_keys( $domains ),
+		];
+	}
+
+	/**
+	 * Determines event severity (`warning` by default; `critical` during bursts, filterable).
+	 *
+	 * @param WP_Error $error Mail failure error.
+	 *
+	 * @return string
+	 */
+	private function resolve_severity( WP_Error $error ): string {
+		$count = (int) get_transient( self::FAILURE_WINDOW_TRANSIENT );
+		++$count;
+		set_transient( self::FAILURE_WINDOW_TRANSIENT, $count, self::ESCALATION_WINDOW_SECONDS );
+
+		$severity = $count >= self::ESCALATION_THRESHOLD ? 'critical' : 'warning';
+		$filtered = apply_filters( 'netivo_action_logger_mail_failed_severity', $severity, $error );
+
+		return is_string( $filtered ) && in_array( $filtered, EventPayload::SEVERITIES, true ) ? $filtered : $severity;
+	}
+
+	/**
+	 * Truncates a string to `$max` characters.
+	 *
+	 * @param string $value Input string.
+	 * @param int    $max   Maximum character length.
+	 *
+	 * @return string
+	 */
+	private function truncate( string $value, int $max ): string {
+		return strlen( $value ) > $max ? substr( $value, 0, $max ) : $value;
+	}
+}
