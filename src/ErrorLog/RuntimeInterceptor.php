@@ -57,6 +57,13 @@ final class RuntimeInterceptor {
 	private bool $fatal_reported = false;
 
 	/**
+	 * Guards handle_exception() against re-entrant calls (e.g. from a chained handler).
+	 *
+	 * @var bool
+	 */
+	private bool $handling_exception = false;
+
+	/**
 	 * RuntimeInterceptor constructor.
 	 *
 	 * @param ErrorSink       $sink            Receives captured errors.
@@ -164,27 +171,42 @@ final class RuntimeInterceptor {
 	 * @return void
 	 */
 	public function handle_exception( Throwable $exception ): void {
-		$this->report(
-			'runtime_exception',
-			'fatal',
-			sprintf( 'Uncaught %s: %s', get_class( $exception ), $exception->getMessage() ),
-			$exception->getFile(),
-			$exception->getLine(),
-			self::safe_trace( $exception )
-		);
-
-		if ( is_callable( $this->previous_handler ) ) {
-			( $this->previous_handler )( $exception );
-
-			return;
+		if ( $this->handling_exception ) {
+			throw $exception; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- re-thrown, never rendered by us.
 		}
 
-		// No other handler: do not swallow the exception. Let PHP's native uncaught
-		// path run (error log, HTTP 500, WordPress recovery mode). The resulting
-		// "Uncaught ..." fatal was already reported above, so handle_fatal() skips it.
-		$this->fatal_reported = true;
-		restore_exception_handler();
-		throw $exception; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- re-thrown, never rendered by us.
+		$this->handling_exception = true;
+		try {
+			try {
+				$this->report(
+					'runtime_exception',
+					'fatal',
+					sprintf( 'Uncaught %s: %s', get_class( $exception ), $exception->getMessage() ),
+					$exception->getFile(),
+					$exception->getLine(),
+					self::safe_trace( $exception )
+				);
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+
+			if ( is_callable( $this->previous_handler ) ) {
+				( $this->previous_handler )( $exception );
+
+				return;
+			}
+
+			// No other handler: do not swallow the exception. Let PHP's native uncaught
+			// path run (error log, HTTP 500, WordPress recovery mode). The resulting
+			// "Uncaught ..." fatal was already reported above, so handle_fatal() skips it.
+			// Do not call restore_exception_handler() here: PHP already deactivates the
+			// running handler, and since PHP 8.3.5 calling restore_exception_handler()
+			// inside the handler re-registers it on the stack and causes infinite recursion.
+			$this->fatal_reported = true;
+			throw $exception; // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- re-thrown, never rendered by us.
+		} finally {
+			$this->handling_exception = false;
+		}
 	}
 
 	/**

@@ -105,7 +105,7 @@ final class RuntimeInterceptorTest extends TestCase {
 				}
 			)
 		);
-		Functions\expect( 'restore_exception_handler' )->once();
+		Functions\expect( 'restore_exception_handler' )->never();
 
 		$exception = new RuntimeException( 'boom' );
 		try {
@@ -121,7 +121,6 @@ final class RuntimeInterceptorTest extends TestCase {
 	public function test_the_native_uncaught_fatal_is_not_reported_twice(): void {
 		$sink = Mockery::mock( ErrorSink::class );
 		$sink->shouldReceive( 'dispatch' )->once();
-		Functions\when( 'restore_exception_handler' )->justReturn( true );
 		Functions\when( 'error_get_last' )->justReturn( [ 'type' => E_ERROR, 'message' => 'Uncaught RuntimeException: boom', 'file' => '/x.php', 'line' => 1 ] );
 
 		$interceptor = new RuntimeInterceptor( $sink );
@@ -147,7 +146,6 @@ final class RuntimeInterceptorTest extends TestCase {
 				}
 			)
 		);
-		Functions\when( 'restore_exception_handler' )->justReturn( true );
 
 		try {
 			self::authenticate( null, 'admin', 'S3cret!' );
@@ -191,6 +189,29 @@ final class RuntimeInterceptorTest extends TestCase {
 		$interceptor = new RuntimeInterceptor( $sink, [ static function (): void { self::fail( 'No flush expected.' ); } ] );
 
 		self::assertTrue( $interceptor->on_should_handle_php_error( true, [ 'type' => E_WARNING, 'message' => 'x' ] ) );
+	}
+
+	public function test_handle_exception_breaks_reentrant_previous_handler_recursion(): void {
+		$sink = Mockery::mock( ErrorSink::class );
+		$sink->shouldReceive( 'dispatch' )->once();
+		$interceptor = new RuntimeInterceptor( $sink );
+
+		$previous = static function ( Throwable $e ) use ( $interceptor ): void {
+			$interceptor->handle_exception( $e );
+		};
+
+		Functions\expect( 'add_action' )->once()->with( 'shutdown', [ $interceptor, 'handle_fatal' ], 1 );
+		Functions\expect( 'set_exception_handler' )->once()->with( [ $interceptor, 'handle_exception' ] )->andReturn( $previous );
+
+		$interceptor->register();
+
+		$exception = new RuntimeException( 'boom' );
+		try {
+			$interceptor->handle_exception( $exception );
+			self::fail( 'Re-entrant handle_exception must re-throw the original exception.' );
+		} catch ( RuntimeException $thrown ) {
+			self::assertSame( $exception, $thrown );
+		}
 	}
 
 	private static function authenticate( mixed $user, string $login, string $password ): never {
