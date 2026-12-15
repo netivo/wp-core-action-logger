@@ -57,6 +57,16 @@ class CronMonitor {
 	private const TOP_LIMIT = 5;
 
 	/**
+	 * Maximum recent Action Scheduler failure samples included per snapshot.
+	 */
+	private const SAMPLE_LIMIT = 20;
+
+	/**
+	 * Maximum Action Scheduler log entries captured per sampled failure.
+	 */
+	private const SAMPLE_LOG_LIMIT = 3;
+
+	/**
 	 * CronMonitor constructor.
 	 *
 	 * @param Client $client Ingestion API client.
@@ -128,6 +138,7 @@ class CronMonitor {
 			'as_failed_24h'        => $as['failed_24h'],
 			'as_past_due_count'    => $as['past_due_count'],
 			'as_top_failed_hooks'  => $as['top_failed_hooks'],
+			'as_recent_failures'   => $as['recent_failures'],
 			'reported_at'          => ( new DateTimeImmutable( '@' . $now ) )->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'c' ),
 		];
 	}
@@ -181,11 +192,27 @@ class CronMonitor {
 	}
 
 	/**
-	 * Queries aggregate counts from Action Scheduler tables when present.
+	 * Queries aggregate counts and bounded failure samples from Action Scheduler tables when present.
 	 *
 	 * @param int $now Current Unix timestamp.
 	 *
-	 * @return array{available: bool, failed_24h: int, past_due_count: int, top_failed_hooks: array<int, array{hook: string, failed_count: int, last_error: string|null}>}
+	 * @return array{
+	 *   available: bool,
+	 *   failed_24h: int,
+	 *   past_due_count: int,
+	 *   top_failed_hooks: array<int, array{hook: string, failed_count: int, last_error: string|null}>,
+	 *   recent_failures: array<int, array{
+	 *     action_id: int,
+	 *     hook: string,
+	 *     group: string|null,
+	 *     attempts: int,
+	 *     args: string|null,
+	 *     error_message: string|null,
+	 *     logs: string[],
+	 *     scheduled_at: string|null,
+	 *     failed_at: string|null
+	 *   }>
+	 * }
 	 */
 	private function inspect_action_scheduler( int $now ): array {
 		$empty = [
@@ -193,6 +220,7 @@ class CronMonitor {
 			'failed_24h'       => 0,
 			'past_due_count'   => 0,
 			'top_failed_hooks' => [],
+			'recent_failures'  => [],
 		];
 
 		if ( ! class_exists( 'ActionScheduler_Store' ) || ! isset( $GLOBALS['wpdb'] ) || ! $GLOBALS['wpdb'] instanceof wpdb ) {
@@ -269,11 +297,172 @@ class CronMonitor {
 			];
 		}
 
+		$recent_failures = $failed_24h > 0
+			? $this->collect_recent_as_failures( $wpdb, $actions_table, $logs_table, $logs_exists, $since_24h )
+			: [];
+
 		return [
 			'available'        => true,
 			'failed_24h'       => $failed_24h,
 			'past_due_count'   => $past_due,
 			'top_failed_hooks' => $top_hooks,
+			'recent_failures'  => $recent_failures,
 		];
+	}
+
+	/**
+	 * Samples up to SAMPLE_LIMIT recent failed Action Scheduler jobs for drill-down diagnostics.
+	 *
+	 * @param wpdb   $wpdb          WordPress database abstraction.
+	 * @param string $actions_table Action Scheduler actions table name.
+	 * @param string $logs_table    Action Scheduler logs table name.
+	 * @param bool   $logs_exists   Whether the logs table exists.
+	 * @param string $since_24h     UTC MySQL datetime threshold.
+	 *
+	 * @return array<int, array{
+	 *   action_id: int,
+	 *   hook: string,
+	 *   group: string|null,
+	 *   attempts: int,
+	 *   args: string|null,
+	 *   error_message: string|null,
+	 *   logs: string[],
+	 *   scheduled_at: string|null,
+	 *   failed_at: string|null
+	 * }>
+	 */
+	private function collect_recent_as_failures(
+		wpdb $wpdb,
+		string $actions_table,
+		string $logs_table,
+		bool $logs_exists,
+		string $since_24h
+	): array {
+		try {
+			$groups_table  = $wpdb->prefix . 'actionscheduler_groups';
+			$groups_exists = $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $groups_table ) ) === $groups_table;
+
+			$rows = $groups_exists
+				? $wpdb->get_results(
+					$wpdb->prepare(
+						'SELECT a.action_id, a.hook, a.args, a.scheduled_date_gmt, a.last_attempt_gmt, a.attempts, g.slug AS group_slug FROM %i a LEFT JOIN %i g ON g.group_id = a.group_id WHERE a.status = %s AND a.last_attempt_gmt >= %s ORDER BY a.last_attempt_gmt DESC, a.action_id DESC LIMIT %d',
+						$actions_table,
+						$groups_table,
+						'failed',
+						$since_24h,
+						self::SAMPLE_LIMIT
+					),
+					ARRAY_A
+				)
+				: $wpdb->get_results(
+					$wpdb->prepare(
+						'SELECT action_id, hook, args, scheduled_date_gmt, last_attempt_gmt, attempts FROM %i WHERE status = %s AND last_attempt_gmt >= %s ORDER BY last_attempt_gmt DESC, action_id DESC LIMIT %d',
+						$actions_table,
+						'failed',
+						$since_24h,
+						self::SAMPLE_LIMIT
+					),
+					ARRAY_A
+				);
+
+			if ( ! is_array( $rows ) ) {
+				return [];
+			}
+
+			$samples = [];
+			foreach ( $rows as $row ) {
+				$action_id = (int) ( $row['action_id'] ?? 0 );
+				$hook      = trim( (string) ( $row['hook'] ?? '' ) );
+				if ( $action_id <= 0 || '' === $hook ) {
+					continue;
+				}
+
+				$logs = [];
+				if ( $logs_exists ) {
+					$log_rows = $wpdb->get_results(
+						$wpdb->prepare(
+							'SELECT message FROM %i WHERE action_id = %d ORDER BY log_date_gmt DESC LIMIT %d',
+							$logs_table,
+							$action_id,
+							self::SAMPLE_LOG_LIMIT
+						),
+						ARRAY_A
+					);
+					if ( is_array( $log_rows ) ) {
+						foreach ( $log_rows as $log_row ) {
+							if ( empty( $log_row['message'] ) || ! is_string( $log_row['message'] ) ) {
+								continue;
+							}
+							$clean = sanitize_text_field( $log_row['message'] );
+							if ( '' !== $clean ) {
+								$logs[] = substr( Redactor::mask_credentials( $clean ), 0, 500 );
+							}
+						}
+					}
+				}
+
+				$group = isset( $row['group_slug'] ) && is_string( $row['group_slug'] ) && '' !== trim( $row['group_slug'] )
+					? substr( trim( $row['group_slug'] ), 0, 100 )
+					: null;
+
+				$samples[] = [
+					'action_id'     => $action_id,
+					'hook'          => substr( $hook, 0, 200 ),
+					'group'         => $group,
+					'attempts'      => max( 0, (int) ( $row['attempts'] ?? 0 ) ),
+					'args'          => $this->redact_as_args( $row['args'] ?? null ),
+					'error_message' => $logs[0] ?? null,
+					'logs'          => $logs,
+					'scheduled_at'  => $this->format_gmt_datetime( $row['scheduled_date_gmt'] ?? null ),
+					'failed_at'     => $this->format_gmt_datetime( $row['last_attempt_gmt'] ?? null ),
+				];
+			}
+
+			return $samples;
+		} catch ( Throwable $e ) {
+			unset( $e );
+
+			return [];
+		}
+	}
+
+	/**
+	 * Decodes, redacts, and bounds Action Scheduler serialized JSON arguments.
+	 */
+	private function redact_as_args( mixed $raw_args ): ?string {
+		if ( ! is_string( $raw_args ) ) {
+			return null;
+		}
+		$trimmed = trim( $raw_args );
+		if ( '' === $trimmed || '[]' === $trimmed || '{}' === $trimmed ) {
+			return null;
+		}
+
+		$decoded = json_decode( $trimmed, true );
+		if ( is_array( $decoded ) ) {
+			$redacted = Redactor::redact( $decoded );
+			$encoded  = wp_json_encode( $redacted );
+			if ( is_string( $encoded ) ) {
+				return substr( $encoded, 0, 600 );
+			}
+		}
+
+		return substr( Redactor::mask_credentials( $trimmed ), 0, 600 );
+	}
+
+	/**
+	 * Formats an Action Scheduler UTC `Y-m-d H:i:s` column into ISO-8601.
+	 */
+	private function format_gmt_datetime( mixed $value ): ?string {
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+		$trimmed = trim( $value );
+		if ( '' === $trimmed || '0000-00-00 00:00:00' === $trimmed ) {
+			return null;
+		}
+		$dt = DateTimeImmutable::createFromFormat( 'Y-m-d H:i:s', $trimmed, new DateTimeZone( 'UTC' ) );
+
+		return false !== $dt ? $dt->format( 'c' ) : null;
 	}
 }
