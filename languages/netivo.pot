@@ -1,0 +1,211 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Netivo Action Logger Module\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: src/Admin/Page/Status.php:129
+msgid "You do not have permission to perform this action."
+msgstr ""
+
+#: src/Admin/Page/Status.php:254
+msgid "The module is not configured, so no ping was sent."
+msgstr ""
+
+#: src/Admin/Page/Status.php:284
+#, php-format
+msgid "Ping delivered in %d ms. The event appears in the dashboard as \"test_ping\"."
+msgstr ""
+
+#: src/Admin/Page/Status.php:293
+#, php-format
+msgid "Ping failed: %s"
+msgstr ""
+
+#: src/Admin/Page/Status.php:309
+#, php-format
+msgid "Delivered %1$d queued event(s); %2$d remaining."
+msgstr ""
+
+#: src/ErrorLog/ErrorCollector.php:83
+msgid "Every 12 minutes (Action Logger Errors)"
+msgstr ""
+
+#: src/Transport/QueueWorker.php:113
+msgid "Every 5 minutes (Action Logger)"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:19
+msgid "Connected"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:20
+msgid "Configured, nothing sent yet"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:21
+msgid "Offline / connection failed"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:22
+msgid "API key refused"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:23
+msgid "Not configured"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:24
+msgid "Disabled"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:29
+msgid "never"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:33
+#, php-format
+msgid "%1$s (%2$s ago)"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:42
+msgid "Audit events from this site are sent to the Netivo Action Logger. Configuration is read-only here: it comes from wp-config.php constants or the theme configuration."
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:46
+msgid "Status"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:60
+msgid "Endpoint"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:64
+msgid "API key"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:68
+msgid "Delivery mode"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:75
+msgid "Events are written to the local queue and sent by WP-Cron every 5 minutes."
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:76
+msgid "Events are sent at the end of each request, after the page has been delivered; failures are queued."
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:83
+msgid "Queued events"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:88
+#, php-format
+msgid "oldest from %s UTC"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:92
+#, php-format
+msgid "Next queue run in %s."
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:97
+msgid "Last successful delivery"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:101
+msgid "Last error"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:104
+msgid "none"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:113
+msgid "Dropped events"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:119
+msgid "Critical events lost"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:122
+msgid "Critical events evicted from the full local queue before delivery."
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:129
+msgid "Web Vitals"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:132
+msgid "disabled in the configuration"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:134
+msgid "measuring"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:136
+#, php-format
+msgid "sample rate %s%%"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:138
+msgid "not active"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:139
+msgid "waiting for settings from the dashboard, or disabled there"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:143
+#, php-format
+msgid "Public key: %s"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:148
+msgid "all visitors are measured"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:150
+#, php-format
+msgid "logged-in users with \"%s\" are not measured"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:156
+#, php-format
+msgid "Settings fetched: %s"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:167
+msgid "Event collection"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:174
+#, php-format
+msgid "WooCommerce stock: %1$s · Order status: %2$s"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:186
+#, php-format
+msgid "Excluded roles: %1$s · Excluded contexts: %2$s"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:199
+#, php-format
+msgid "Disabled categories: %1$s · Disabled actions: %2$s"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:218
+msgid "Module version"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:228
+msgid "Send test ping"
+msgstr ""
+
+#: views/admin/pages/action-logger-status.phtml:231
+msgid "Send queued events now"
+msgstr ""

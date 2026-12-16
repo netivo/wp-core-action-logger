@@ -1,0 +1,213 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: Netivo Action Logger Module\n"
+"Language: pl_PL\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);\n"
+
+#: src/Admin/Page/Status.php:129
+msgid "You do not have permission to perform this action."
+msgstr "Nie masz uprawnień do wykonania tej akcji."
+
+#: src/Admin/Page/Status.php:254
+msgid "The module is not configured, so no ping was sent."
+msgstr "Moduł nie jest skonfigurowany, więc nie wysłano testowego sygnału."
+
+#: src/Admin/Page/Status.php:284
+#, php-format
+msgid "Ping delivered in %d ms. The event appears in the dashboard as \"test_ping\"."
+msgstr "Testowy sygnał dostarczono w %d ms. Zdarzenie pojawi się w panelu jako „test_ping”."
+
+#: src/Admin/Page/Status.php:293
+#, php-format
+msgid "Ping failed: %s"
+msgstr "Wysyłka sygnału nie powiodła się: %s"
+
+#: src/Admin/Page/Status.php:309
+#, php-format
+msgid "Delivered %1$d queued event(s); %2$d remaining."
+msgstr "Dostarczono zdarzeń z kolejki: %1$d; pozostało: %2$d."
+
+#: src/ErrorLog/ErrorCollector.php:83
+msgid "Every 12 minutes (Action Logger Errors)"
+msgstr "Co 12 minut (Błędy Action Logger)"
+
+#: src/Transport/QueueWorker.php:113
+msgid "Every 5 minutes (Action Logger)"
+msgstr "Co 5 minut (Action Logger)"
+
+#: views/admin/pages/action-logger-status.phtml:19
+msgid "Connected"
+msgstr "Połączono"
+
+#: views/admin/pages/action-logger-status.phtml:20
+msgid "Configured, nothing sent yet"
+msgstr "Skonfigurowano, jeszcze nic nie wysłano"
+
+#: views/admin/pages/action-logger-status.phtml:21
+msgid "Offline / connection failed"
+msgstr "Offline / błąd połączenia"
+
+#: views/admin/pages/action-logger-status.phtml:22
+msgid "API key refused"
+msgstr "Klucz API odrzucony"
+
+#: views/admin/pages/action-logger-status.phtml:23
+msgid "Not configured"
+msgstr "Nieskonfigurowano"
+
+#: views/admin/pages/action-logger-status.phtml:24
+msgid "Disabled"
+msgstr "Wyłączono"
+
+#: views/admin/pages/action-logger-status.phtml:29
+msgid "never"
+msgstr "nigdy"
+
+#: views/admin/pages/action-logger-status.phtml:33
+#, php-format
+msgid "%1$s (%2$s ago)"
+msgstr "%1$s (%2$s temu)"
+
+#: views/admin/pages/action-logger-status.phtml:42
+msgid "Audit events from this site are sent to the Netivo Action Logger. Configuration is read-only here: it comes from wp-config.php constants or the theme configuration."
+msgstr "Zdarzenia audytu z tej strony są wysyłane do Netivo Action Logger. Konfiguracja jest tutaj tylko do odczytu: pochodzi ze stałych wp-config.php lub konfiguracji motywu."
+
+#: views/admin/pages/action-logger-status.phtml:46
+msgid "Status"
+msgstr "Status"
+
+#: views/admin/pages/action-logger-status.phtml:60
+msgid "Endpoint"
+msgstr "Endpoint"
+
+#: views/admin/pages/action-logger-status.phtml:64
+msgid "API key"
+msgstr "Klucz API"
+
+#: views/admin/pages/action-logger-status.phtml:68
+msgid "Delivery mode"
+msgstr "Tryb wysyłki"
+
+#: views/admin/pages/action-logger-status.phtml:75
+msgid "Events are written to the local queue and sent by WP-Cron every 5 minutes."
+msgstr "Zdarzenia są zapisywane w lokalnej kolejce i wysyłane przez WP-Cron co 5 minut."
+
+#: views/admin/pages/action-logger-status.phtml:76
+msgid "Events are sent at the end of each request, after the page has been delivered; failures are queued."
+msgstr "Zdarzenia są wysyłane na końcu każdego żądania po wygenerowaniu strony; nieudane trafiają do kolejki."
+
+#: views/admin/pages/action-logger-status.phtml:83
+msgid "Queued events"
+msgstr "Zdarzenia w kolejce"
+
+#: views/admin/pages/action-logger-status.phtml:88
+#, php-format
+msgid "oldest from %s UTC"
+msgstr "najstarsze z %s UTC"
+
+#: views/admin/pages/action-logger-status.phtml:92
+#, php-format
+msgid "Next queue run in %s."
+msgstr "Następne uruchomienie kolejki za %s."
+
+#: views/admin/pages/action-logger-status.phtml:97
+msgid "Last successful delivery"
+msgstr "Ostatnia udana wysyłka"
+
+#: views/admin/pages/action-logger-status.phtml:101
+msgid "Last error"
+msgstr "Ostatni błąd"
+
+#: views/admin/pages/action-logger-status.phtml:104
+msgid "none"
+msgstr "brak"
+
+#: views/admin/pages/action-logger-status.phtml:113
+msgid "Dropped events"
+msgstr "Odrzucone zdarzenia"
+
+#: views/admin/pages/action-logger-status.phtml:119
+msgid "Critical events lost"
+msgstr "Utracone zdarzenia krytyczne"
+
+#: views/admin/pages/action-logger-status.phtml:122
+msgid "Critical events evicted from the full local queue before delivery."
+msgstr "Krytyczne zdarzenia usunięte z pełnej lokalnej kolejki przed dostarczeniem."
+
+#: views/admin/pages/action-logger-status.phtml:129
+msgid "Web Vitals"
+msgstr "Web Vitals"
+
+#: views/admin/pages/action-logger-status.phtml:132
+msgid "disabled in the configuration"
+msgstr "wyłączone w konfiguracji"
+
+#: views/admin/pages/action-logger-status.phtml:134
+msgid "measuring"
+msgstr "pomiar aktywny"
+
+#: views/admin/pages/action-logger-status.phtml:136
+#, php-format
+msgid "sample rate %s%%"
+msgstr "częstotliwość próbkowania %s%%"
+
+#: views/admin/pages/action-logger-status.phtml:138
+msgid "not active"
+msgstr "nieaktywne"
+
+#: views/admin/pages/action-logger-status.phtml:139
+msgid "waiting for settings from the dashboard, or disabled there"
+msgstr "oczekiwanie na ustawienia z panelu lub wyłączone w panelu"
+
+#: views/admin/pages/action-logger-status.phtml:143
+#, php-format
+msgid "Public key: %s"
+msgstr "Klucz publiczny: %s"
+
+#: views/admin/pages/action-logger-status.phtml:148
+msgid "all visitors are measured"
+msgstr "mierzeni są wszyscy odwiedzający"
+
+#: views/admin/pages/action-logger-status.phtml:150
+#, php-format
+msgid "logged-in users with \"%s\" are not measured"
+msgstr "zalogowani użytkownicy z uprawnieniem „%s” nie są mierzeni"
+
+#: views/admin/pages/action-logger-status.phtml:156
+#, php-format
+msgid "Settings fetched: %s"
+msgstr "Pobrano ustawienia: %s"
+
+#: views/admin/pages/action-logger-status.phtml:167
+msgid "Event collection"
+msgstr "Zbieranie zdarzeń"
+
+#: views/admin/pages/action-logger-status.phtml:174
+#, php-format
+msgid "WooCommerce stock: %1$s · Order status: %2$s"
+msgstr "Stan magazynowy WooCommerce: %1$s · Status zamówienia: %2$s"
+
+#: views/admin/pages/action-logger-status.phtml:186
+#, php-format
+msgid "Excluded roles: %1$s · Excluded contexts: %2$s"
+msgstr "Wykluczone role: %1$s · Wykluczone konteksty: %2$s"
+
+#: views/admin/pages/action-logger-status.phtml:199
+#, php-format
+msgid "Disabled categories: %1$s · Disabled actions: %2$s"
+msgstr "Wyłączone kategorie: %1$s · Wyłączone akcje: %2$s"
+
+#: views/admin/pages/action-logger-status.phtml:218
+msgid "Module version"
+msgstr "Wersja modułu"
+
+#: views/admin/pages/action-logger-status.phtml:228
+msgid "Send test ping"
+msgstr "Wyślij testowy sygnał"
+
+#: views/admin/pages/action-logger-status.phtml:231
+msgid "Send queued events now"
+msgstr "Wyślij kolejkę teraz"

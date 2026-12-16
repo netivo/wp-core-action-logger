@@ -127,4 +127,26 @@ final class ModuleTest extends TestCase {
 	public function test_resolves_module_path(): void {
 		self::assertSame( realpath( __DIR__ . '/..' ), Module::get_module_path() );
 	}
+
+	public function test_loads_polish_translations_and_valid_mo_binary(): void {
+		$mo_path = Module::get_module_path() . '/languages/netivo-pl_PL.mo';
+		self::assertFileExists( $mo_path );
+		self::assertSame( "\xde\x12\x04\x95", substr( (string) file_get_contents( $mo_path ), 0, 4 ) );
+
+		Functions\when( 'did_action' )->justReturn( 0 );
+		new Module( Config::from_array( [ 'enabled' => false ] ) );
+
+		Functions\when( 'determine_locale' )->justReturn( 'pl_PL' );
+		Functions\expect( 'load_textdomain' )
+			->once()
+			->with( 'netivo', \Mockery::on( static fn ( string $file ): bool => str_ends_with( $file, '/languages/netivo-pl_PL.mo' ) && is_readable( $file ) ) )
+			->andReturn( true );
+
+		Module::load_translations();
+
+		Functions\when( 'determine_locale' )->justReturn( 'en_US' );
+		Functions\expect( 'load_textdomain' )->never();
+
+		Module::load_translations();
+	}
 }
