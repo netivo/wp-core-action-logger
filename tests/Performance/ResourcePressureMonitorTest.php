@@ -87,4 +87,41 @@ final class ResourcePressureMonitorTest extends TestCase {
 
 		self::assertTrue( true );
 	}
+
+	public function test_register_hooks_zero_arg_shutdown_callback_safe_with_wp_empty_string_arg(): void {
+		$sink = Mockery::mock( ErrorSink::class );
+		$sink->shouldReceive( 'dispatch' )->never();
+
+		$monitor  = new ResourcePressureMonitor( Config::from_array( [ 'memory_warn_percent' => 0 ] ), $sink );
+		$callback = null;
+
+		Functions\expect( 'add_action' )
+			->once()
+			->with( 'shutdown', [ $monitor, 'run' ], 2, 0 )
+			->andReturnUsing(
+				static function ( string $hook, callable $cb ) use ( &$callback ): bool {
+					unset( $hook );
+					$callback = $cb;
+
+					return true;
+				}
+			);
+
+		$monitor->register();
+		$monitor->register();
+
+		self::assertIsCallable( $callback );
+
+		$previous_post = $_POST;
+		$_POST         = [];
+
+		try {
+			// WordPress `do_action( 'shutdown' )` invokes callbacks with `''` when no arguments are supplied.
+			call_user_func( $callback, '' );
+		} finally {
+			$_POST = $previous_post;
+		}
+
+		self::assertTrue( true );
+	}
 }

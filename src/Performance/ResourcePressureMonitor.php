@@ -81,7 +81,19 @@ final class ResourcePressureMonitor {
 		}
 		$this->registered = true;
 
-		add_action( 'shutdown', [ $this, 'inspect' ], 2 );
+		add_action( 'shutdown', [ $this, 'run' ], 2, 0 );
+	}
+
+	/**
+	 * Shutdown callback; never throws.
+	 *
+	 * Uses a zero-argument signature so WordPress's `do_action( 'shutdown' )`
+	 * empty-string placeholder argument cannot trigger a PHP TypeError on `inspect()`.
+	 *
+	 * @return void
+	 */
+	public function run(): void {
+		$this->inspect();
 	}
 
 	/**
