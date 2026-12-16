@@ -46,6 +46,8 @@ final class MemoryProfilerRemoteConfigTest extends TestCase {
 		self::assertSame( '', $stored['version'] );
 		self::assertSame( 'off', $stored['mode'] );
 		self::assertSame( 70, $stored['threshold_percent'] );
+		self::assertSame( [], $stored['context_filter'] );
+		self::assertSame( '', $stored['url_pattern'] );
 		self::assertSame( 0, $stored['expires_at'] );
 	}
 
@@ -57,6 +59,8 @@ final class MemoryProfilerRemoteConfigTest extends TestCase {
 					'version'           => 'memver0123456789',
 					'mode'              => 'debug_window',
 					'threshold_percent' => 65,
+					'context_filter'    => [ 'ajax', 'invalid', 'front' ],
+					'url_pattern'       => ' /checkout* ',
 					'expires_at'        => '2030-01-01T12:00:00Z',
 				],
 				'error'  => '',
@@ -68,6 +72,8 @@ final class MemoryProfilerRemoteConfigTest extends TestCase {
 		self::assertSame( 'memver0123456789', $stored['version'] );
 		self::assertSame( 'debug_window', $stored['mode'] );
 		self::assertSame( 65, $stored['threshold_percent'] );
+		self::assertSame( [ 'front', 'ajax' ], $stored['context_filter'] );
+		self::assertSame( '/checkout*', $stored['url_pattern'] );
 		self::assertGreaterThan( 0, $stored['expires_at'] );
 		self::assertGreaterThan( 0, $stored['fetched_at'] );
 	}
@@ -77,6 +83,8 @@ final class MemoryProfilerRemoteConfigTest extends TestCase {
 			'version'           => 'v1',
 			'mode'              => 'on_pressure',
 			'threshold_percent' => 75,
+			'context_filter'    => [ 'admin' ],
+			'url_pattern'       => '/wp-admin/*',
 			'expires_at'        => 0,
 		];
 
@@ -89,6 +97,8 @@ final class MemoryProfilerRemoteConfigTest extends TestCase {
 		self::assertFalse( $auth_err->refresh() );
 		self::assertSame( 'off', $auth_err->stored()['mode'] );
 		self::assertSame( 70, $auth_err->stored()['threshold_percent'] );
+		self::assertSame( [], $auth_err->stored()['context_filter'] );
+		self::assertSame( '', $auth_err->stored()['url_pattern'] );
 	}
 
 	public function test_schedules_immediate_refresh_once_when_version_changes(): void {

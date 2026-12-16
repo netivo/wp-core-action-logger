@@ -23,11 +23,17 @@ final class MemoryProfilerTest extends TestCase {
 	private array $server;
 	/** @var mixed */
 	private mixed $prev_object_cache = null;
+	/** @var mixed */
+	private mixed $prev_l10n = null;
+	/** @var mixed */
+	private mixed $prev_wp_query = null;
 
 	protected function setUp(): void {
 		parent::setUp();
 		$this->server            = $_SERVER;
 		$this->prev_object_cache = $GLOBALS['wp_object_cache'] ?? null;
+		$this->prev_l10n         = $GLOBALS['l10n'] ?? null;
+		$this->prev_wp_query     = $GLOBALS['wp_query'] ?? null;
 		$this->options           = [];
 		$this->transients        = [];
 
@@ -60,6 +66,8 @@ final class MemoryProfilerTest extends TestCase {
 	protected function tearDown(): void {
 		$_SERVER                    = $this->server;
 		$GLOBALS['wp_object_cache'] = $this->prev_object_cache;
+		$GLOBALS['l10n']            = $this->prev_l10n;
+		$GLOBALS['wp_query']        = $this->prev_wp_query;
 		parent::tearDown();
 	}
 
@@ -102,8 +110,36 @@ final class MemoryProfilerTest extends TestCase {
 		};
 
 		$profiler2 = new MemoryProfiler();
+		$GLOBALS['l10n'] = [
+			'woocommerce' => (object) [
+				'entries' => [
+					'Cart' => (object) [ 'translations' => [ 'Koszyk' ] ],
+				],
+			],
+		];
+
+		$fake_query = new class() {
+			public int $post_count  = 10;
+			public int $found_posts = 10;
+
+			public function get( string $key ): mixed {
+				return match ( $key ) {
+					'posts_per_page' => -1,
+					'post_type'      => [ 'post', 'page' ],
+					default          => null,
+				};
+			}
+
+			public function is_main_query(): bool {
+				return false;
+			}
+		};
+		$GLOBALS['wp_query'] = $fake_query;
+		$posts               = [ (object) [ 'ID' => 1 ] ];
+		self::assertSame( $posts, $profiler2->observe_wp_query_posts( $posts, $fake_query ) );
+
 		$profiler2->attach( $config_pressure, $client_ok, new MemoryProfilerRemoteConfig( $client_ok ) );
-		$profiler2->record_phase( 'init' );
+		$profiler2->record_phase( 'init', 1000.35 );
 
 		// 60% < 75% -> skipped.
 		self::assertNull( $profiler2->record( 55 * 1048576, 60 * 1048576, '100M', 1001.0 ) );
@@ -121,9 +157,16 @@ final class MemoryProfilerTest extends TestCase {
 		self::assertSame( 'rewrite_rules', $profile['top_autoload'][0]['name'] );
 		self::assertStringContainsString( '[REDACTED]', $profile['top_autoload'][1]['name'] );
 		self::assertSame( 'options', $profile['object_cache_groups'][0]['group'] );
+		self::assertEqualsWithDelta( 350.0, $profile['phases'][0]['elapsed_ms'], 1.0 );
+		self::assertSame( 1, $profile['l10n_domains_count'] );
+		self::assertSame( 'woocommerce', $profile['top_l10n'][0]['domain'] );
+		self::assertNotNull( $profile['wp_query_summary'] );
+		self::assertSame( 'post,page', $profile['wp_query_summary']['main_query_post_type'] );
+		self::assertCount( 1, $profile['wp_query_summary']['unbounded_queries'] );
 	}
 
-	public function test_debug_window_honors_expiration_and_rate_cap(): void {
+	public function test_debug_window_honors_expiration_filters_and_rate_cap(): void {
+		$_SERVER['REQUEST_URI'] = '/shop/';
 		$config = Config::from_array(
 			[
 				'api_url' => 'https://logger.example',
@@ -143,13 +186,19 @@ final class MemoryProfilerTest extends TestCase {
 			'version'           => 'v1',
 			'mode'              => 'debug_window',
 			'threshold_percent' => 70,
+			'context_filter'    => [ 'cron' ],
+			'url_pattern'       => '/checkout/',
 			'expires_at'        => 1000,
 		];
 		self::assertNull( $profiler->record( 20 * 1048576, 20 * 1048576, '256M', 2000.0 ) );
 
-		// Active debug window -> sent.
+		// Non-matching URL -> skipped.
 		$this->options[ MemoryProfilerRemoteConfig::OPTION ]['expires_at'] = 5000;
-		$sent = $profiler->record( 20 * 1048576, 20 * 1048576, '256M', 2000.0 );
+		self::assertNull( $profiler->record( 20 * 1048576, 20 * 1048576, '256M', 2000.0 ) );
+
+		// Active debug window matching URL prefix & context -> sent.
+		$_SERVER['REQUEST_URI'] = '/checkout/order-received/123/';
+		$sent                   = $profiler->record( 20 * 1048576, 20 * 1048576, '256M', 2000.0 );
 		self::assertNotNull( $sent );
 		self::assertSame( 'debug_window', $sent['trigger_reason'] );
 

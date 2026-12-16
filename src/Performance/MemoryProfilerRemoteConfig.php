@@ -47,6 +47,13 @@ class MemoryProfilerRemoteConfig {
 	public const SYNC_DEBOUNCE_TRANSIENT = 'nt_action_logger_mem_sync_lock';
 
 	/**
+	 * Request contexts accepted by the profiler filter.
+	 *
+	 * @var string[]
+	 */
+	private const ALLOWED_CONTEXTS = [ 'front', 'admin', 'rest', 'ajax', 'cron', 'cli' ];
+
+	/**
 	 * MemoryProfilerRemoteConfig constructor.
 	 *
 	 * @param Client $client Ingestion API client.
@@ -142,11 +149,16 @@ class MemoryProfilerRemoteConfig {
 				$expires_at = false === $parsed_ts ? 0 : $parsed_ts;
 			}
 
+			$context_filter = self::normalize_contexts( $body['context_filter'] ?? [] );
+			$url_pattern    = self::normalize_url_pattern( $body['url_pattern'] ?? '' );
+
 			$this->save(
 				[
 					'version'           => (string) $body['version'],
 					'mode'              => (string) $body['mode'],
 					'threshold_percent' => max( 40, min( 99, (int) $body['threshold_percent'] ) ),
+					'context_filter'    => $context_filter,
+					'url_pattern'       => $url_pattern,
 					'expires_at'        => $expires_at,
 					'fetched_at'        => $now,
 					'last_attempt_at'   => $now,
@@ -162,6 +174,8 @@ class MemoryProfilerRemoteConfig {
 			$stored['version']           = '';
 			$stored['mode']              = 'off';
 			$stored['threshold_percent'] = Config::DEFAULT_MEMORY_PROFILER_THRESHOLD_PERCENT;
+			$stored['context_filter']    = [];
+			$stored['url_pattern']       = '';
 			$stored['expires_at']        = 0;
 		}
 		$stored['last_attempt_at'] = $now;
@@ -174,7 +188,7 @@ class MemoryProfilerRemoteConfig {
 	/**
 	 * Returns cached memory profiler settings normalized with safe defaults.
 	 *
-	 * @return array{version: string, mode: string, threshold_percent: int, expires_at: int, fetched_at: int, last_attempt_at: int, last_error: string}
+	 * @return array{version: string, mode: string, threshold_percent: int, context_filter: string[], url_pattern: string, expires_at: int, fetched_at: int, last_attempt_at: int, last_error: string}
 	 */
 	public function stored(): array {
 		return self::read_option();
@@ -183,7 +197,7 @@ class MemoryProfilerRemoteConfig {
 	/**
 	 * Reads the autoloaded option without requiring a Client instance (safe during early bootstrap).
 	 *
-	 * @return array{version: string, mode: string, threshold_percent: int, expires_at: int, fetched_at: int, last_attempt_at: int, last_error: string}
+	 * @return array{version: string, mode: string, threshold_percent: int, context_filter: string[], url_pattern: string, expires_at: int, fetched_at: int, last_attempt_at: int, last_error: string}
 	 */
 	public static function read_option(): array {
 		if ( ! function_exists( 'get_option' ) ) {
@@ -205,6 +219,8 @@ class MemoryProfilerRemoteConfig {
 			'version'           => isset( $value['version'] ) && is_string( $value['version'] ) ? $value['version'] : '',
 			'mode'              => $mode,
 			'threshold_percent' => $threshold,
+			'context_filter'    => self::normalize_contexts( $value['context_filter'] ?? [] ),
+			'url_pattern'       => self::normalize_url_pattern( $value['url_pattern'] ?? '' ),
 			'expires_at'        => isset( $value['expires_at'] ) && is_numeric( $value['expires_at'] ) ? max( 0, (int) $value['expires_at'] ) : 0,
 			'fetched_at'        => isset( $value['fetched_at'] ) && is_numeric( $value['fetched_at'] ) ? (int) $value['fetched_at'] : 0,
 			'last_attempt_at'   => isset( $value['last_attempt_at'] ) && is_numeric( $value['last_attempt_at'] ) ? (int) $value['last_attempt_at'] : 0,
@@ -224,18 +240,64 @@ class MemoryProfilerRemoteConfig {
 	/**
 	 * Default normalized settings array.
 	 *
-	 * @return array{version: string, mode: string, threshold_percent: int, expires_at: int, fetched_at: int, last_attempt_at: int, last_error: string}
+	 * @return array{version: string, mode: string, threshold_percent: int, context_filter: string[], url_pattern: string, expires_at: int, fetched_at: int, last_attempt_at: int, last_error: string}
 	 */
 	private static function default_values(): array {
 		return [
 			'version'           => '',
 			'mode'              => 'off',
 			'threshold_percent' => Config::DEFAULT_MEMORY_PROFILER_THRESHOLD_PERCENT,
+			'context_filter'    => [],
+			'url_pattern'       => '',
 			'expires_at'        => 0,
 			'fetched_at'        => 0,
 			'last_attempt_at'   => 0,
 			'last_error'        => '',
 		];
+	}
+
+	/**
+	 * Normalizes a list of request contexts into canonical allowed values.
+	 *
+	 * @param mixed $raw Raw context filter value.
+	 *
+	 * @return string[]
+	 */
+	private static function normalize_contexts( mixed $raw ): array {
+		if ( ! is_array( $raw ) ) {
+			return [];
+		}
+
+		$selected = [];
+		foreach ( $raw as $item ) {
+			if ( is_string( $item ) && in_array( $item, self::ALLOWED_CONTEXTS, true ) ) {
+				$selected[ $item ] = true;
+			}
+		}
+
+		$ordered = [];
+		foreach ( self::ALLOWED_CONTEXTS as $ctx ) {
+			if ( isset( $selected[ $ctx ] ) ) {
+				$ordered[] = $ctx;
+			}
+		}
+
+		return $ordered;
+	}
+
+	/**
+	 * Normalizes an optional URL targeting pattern.
+	 *
+	 * @param mixed $raw Raw URL pattern value.
+	 *
+	 * @return string
+	 */
+	private static function normalize_url_pattern( mixed $raw ): string {
+		if ( ! is_string( $raw ) ) {
+			return '';
+		}
+
+		return substr( trim( $raw ), 0, 200 );
 	}
 
 	/**
