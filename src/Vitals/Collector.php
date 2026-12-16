@@ -37,6 +37,11 @@ class Collector {
 	public const FILTER = 'netivo_action_logger_vitals_should_load';
 
 	/**
+	 * Filter letting themes or plugins skip JS error collection on specific wp-admin screens.
+	 */
+	public const ADMIN_FILTER = 'netivo_action_logger_admin_js_errors_should_load';
+
+	/**
 	 * Collector constructor.
 	 *
 	 * @param Config       $config     Module configuration.
@@ -51,22 +56,42 @@ class Collector {
 	}
 
 	/**
-	 * Attaches the enqueue callback.
+	 * Attaches the front-end and wp-admin enqueue callbacks.
 	 *
 	 * @return void
 	 */
 	public function register(): void {
 		add_action( 'wp_enqueue_scripts', [ $this, 'enqueue' ], 100 );
+		add_action( 'admin_enqueue_scripts', [ $this, 'enqueue_admin' ], 100 );
 	}
 
 	/**
-	 * Enqueues the collector with its inline configuration; never throws.
+	 * Enqueues the collector on public front-end pages; never throws.
 	 *
 	 * @return void
 	 */
 	public function enqueue(): void {
+		$this->enqueue_with_settings( $this->settings() );
+	}
+
+	/**
+	 * Enqueues browser JS error capture in wp-admin (without Web Vitals) when enabled; never throws.
+	 *
+	 * @return void
+	 */
+	public function enqueue_admin(): void {
+		$this->enqueue_with_settings( $this->admin_settings() );
+	}
+
+	/**
+	 * Enqueues the collector with pre-resolved inline settings; never throws.
+	 *
+	 * @param array{endpoint: string, key: string, sampleRate: float, pageType: string, pageId?: int, measureVitals?: bool, captureJsErrors?: bool, errorEndpoint?: string}|null $settings Resolved inline config.
+	 *
+	 * @return void
+	 */
+	private function enqueue_with_settings( ?array $settings ): void {
 		try {
-			$settings   = $this->settings();
 			$script_url = $this->script_url;
 			if ( null === $settings || '' === $script_url ) {
 				return;
@@ -92,15 +117,22 @@ class Collector {
 	/**
 	 * Inline configuration for this request, or null when the collector must not load.
 	 *
-	 * @return array{endpoint: string, key: string, sampleRate: float, pageType: string, pageId?: int, captureJsErrors?: bool, errorEndpoint?: string}|null
+	 * @return array{endpoint: string, key: string, sampleRate: float, pageType: string, pageId?: int, measureVitals?: bool, captureJsErrors?: bool, errorEndpoint?: string}|null
 	 */
 	public function settings(): ?array {
-		if ( ! $this->config->vitals_enabled() || ! $this->is_measurable_request() ) {
+		if ( ! $this->config->vitals_enabled() || ! $this->is_public_frontend_request() ) {
 			return null;
 		}
 
 		$remote = $this->remote->active();
 		if ( null === $remote ) {
+			return null;
+		}
+
+		$measure_vitals    = $this->is_measurable_request();
+		$capture_js_errors = ! empty( $remote['capture_js_errors'] );
+
+		if ( ! $measure_vitals && ! $capture_js_errors ) {
 			return null;
 		}
 
@@ -117,10 +149,13 @@ class Collector {
 		$settings = [
 			'endpoint'   => $this->config->vitals_endpoint(),
 			'key'        => $remote['public_key'],
-			'sampleRate' => $this->config->vitals_sample_rate() ?? $remote['sample_rate'],
+			'sampleRate' => $measure_vitals ? ( $this->config->vitals_sample_rate() ?? $remote['sample_rate'] ) : 0.0,
 			'pageType'   => $context['type'],
 		];
-		if ( ! empty( $remote['capture_js_errors'] ) ) {
+		if ( ! $measure_vitals ) {
+			$settings['measureVitals'] = false;
+		}
+		if ( $capture_js_errors ) {
 			$settings['captureJsErrors'] = true;
 			$settings['errorEndpoint']   = $this->config->browser_errors_endpoint();
 		}
@@ -132,15 +167,74 @@ class Collector {
 	}
 
 	/**
+	 * Inline errors-only configuration for wp-admin screens, or null when JS error capture is disabled.
+	 *
+	 * @return array{endpoint: string, errorEndpoint: string, key: string, sampleRate: float, measureVitals: bool, captureJsErrors: bool, pageType: string}|null
+	 */
+	public function admin_settings(): ?array {
+		if ( ! $this->config->vitals_enabled() ) {
+			return null;
+		}
+		if ( ! is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+			return null;
+		}
+
+		$remote = $this->remote->active();
+		if ( null === $remote || empty( $remote['capture_js_errors'] ) ) {
+			return null;
+		}
+
+		/**
+		 * Filters whether browser JS error capture loads on this wp-admin screen.
+		 *
+		 * @param bool $should_load Default true when capture_js_errors is enabled.
+		 */
+		if ( true !== apply_filters( self::ADMIN_FILTER, true ) ) {
+			return null;
+		}
+
+		$screen_id = 'unknown';
+		if ( function_exists( 'get_current_screen' ) ) {
+			$screen = get_current_screen();
+			if ( null !== $screen && '' !== $screen->id ) {
+				$screen_id = $screen->id;
+			}
+		}
+
+		return [
+			'endpoint'        => $this->config->vitals_endpoint(),
+			'errorEndpoint'   => $this->config->browser_errors_endpoint(),
+			'key'             => $remote['public_key'],
+			'sampleRate'      => 0.0,
+			'measureVitals'   => false,
+			'captureJsErrors' => true,
+			'pageType'        => substr( 'admin:' . $screen_id, 0, 100 ),
+		];
+	}
+
+	/**
+	 * Whether this request is a public front-end HTML page (ignoring user capability exclusion).
+	 *
+	 * @return bool
+	 */
+	private function is_public_frontend_request(): bool {
+		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
+			return false;
+		}
+		if ( is_feed() || is_preview() || is_customize_preview() || is_embed() || is_robots() || is_trackback() ) {
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
 	 * Whether this request is a public front-end page view worth measuring.
 	 *
 	 * @return bool
 	 */
 	public function is_measurable_request(): bool {
-		if ( is_admin() || wp_doing_ajax() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) ) {
-			return false;
-		}
-		if ( is_feed() || is_preview() || is_customize_preview() || is_embed() || is_robots() || is_trackback() ) {
+		if ( ! $this->is_public_frontend_request() ) {
 			return false;
 		}
 

@@ -8,6 +8,8 @@
 namespace Netivo\Module\ActionLogger\Listeners;
 
 use Netivo\Module\ActionLogger\Payload\Actor;
+use Netivo\Module\ActionLogger\Payload\Redactor;
+use Throwable;
 use WP_Error;
 use WP_User;
 
@@ -36,6 +38,16 @@ class AuthListener extends AbstractListener {
 	private const THROTTLE_PREFIX = 'nt_al_lf_';
 
 	/**
+	 * Transient key prefix for failed REST authentication aggregation.
+	 */
+	private const REST_AUTH_THROTTLE_PREFIX = 'nt_al_ra_';
+
+	/**
+	 * Transient key prefix for XML-RPC call aggregation.
+	 */
+	private const XMLRPC_THROTTLE_PREFIX = 'nt_al_xr_';
+
+	/**
 	 * How long the aggregation counters are kept (seconds); longer than the window
 	 * so the suppressed count survives until the next event reports it.
 	 */
@@ -54,6 +66,8 @@ class AuthListener extends AbstractListener {
 		$this->on( 'after_password_reset', 'password_reset' );
 		$this->on( 'wp_create_application_password', 'application_password_created', 10, 3 );
 		$this->on( 'wp_delete_application_password', 'application_password_deleted', 10, 2 );
+		$this->observe( 'rest_authentication_errors', 'rest_auth_failed', 999 );
+		$this->on( 'xmlrpc_call', 'xmlrpc_called' );
 	}
 
 	/**
@@ -141,8 +155,20 @@ class AuthListener extends AbstractListener {
 	 *                  otherwise the number of attempts suppressed since the previous event.
 	 */
 	private function throttle_failed_login( string $username ): ?int {
+		return $this->throttle_bucket( self::THROTTLE_PREFIX, $username );
+	}
+
+	/**
+	 * Aggregates throttled security signals per client IP and bucket key within FAILED_LOGIN_WINDOW.
+	 *
+	 * @param string $prefix   Transient key prefix (`nt_al_lf_`, `nt_al_ra_`, `nt_al_xr_`).
+	 * @param string $key_part Specific username, error code, or method name.
+	 *
+	 * @return int|null Null when suppressed inside active window; otherwise suppressed attempt count.
+	 */
+	private function throttle_bucket( string $prefix, string $key_part ): ?int {
 		$ip  = Actor::client_ip( $this->config->trusted_proxies() ) ?? '';
-		$key = self::THROTTLE_PREFIX . substr( hash( 'sha256', $ip . '|' . strtolower( trim( $username ) ) ), 0, 32 );
+		$key = $prefix . substr( hash( 'sha256', $ip . '|' . strtolower( trim( $key_part ) ) ), 0, 32 );
 		$now = time();
 
 		$record = get_transient( $key );
@@ -155,6 +181,91 @@ class AuthListener extends AbstractListener {
 		set_transient( $key, [ 'start' => $now, 'n' => 0 ], self::THROTTLE_TTL );
 
 		return is_array( $record ) ? (int) ( $record['n'] ?? 0 ) : 0;
+	}
+
+	/**
+	 * Observes REST API / Application Password authentication errors.
+	 *
+	 * @param mixed $result Filter value from `rest_authentication_errors`.
+	 *
+	 * @return void
+	 */
+	public function rest_auth_failed( mixed $result ): void {
+		if ( ! $result instanceof WP_Error ) {
+			return;
+		}
+
+		$reason     = (string) $result->get_error_code();
+		$suppressed = $this->throttle_bucket( self::REST_AUTH_THROTTLE_PREFIX, '' !== $reason ? $reason : 'error' );
+		if ( null === $suppressed ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Sanitized immediately below.
+		$raw_uri = isset( $_SERVER['REQUEST_URI'] ) && is_string( $_SERVER['REQUEST_URI'] ) ? $_SERVER['REQUEST_URI'] : '/';
+		if ( function_exists( 'wp_unslash' ) ) {
+			$raw_uri = wp_unslash( $raw_uri );
+		}
+		$route = explode( '?', $raw_uri, 2 )[0];
+		$route = explode( '#', $route, 2 )[0];
+		$route = '' === $route ? '/' : substr( $route, 0, 500 );
+
+		$metadata = [
+			'reason'  => '' !== $reason ? $reason : 'rest_auth_error',
+			'route'   => $route,
+			'message' => substr( Redactor::mask_credentials( sanitize_text_field( $result->get_error_message() ) ), 0, 300 ),
+		];
+		if ( $suppressed > 0 ) {
+			$metadata['repeated_attempts'] = $suppressed;
+		}
+
+		$this->log(
+			'auth',
+			'rest_auth_failed',
+			[
+				'type'  => 'rest_auth',
+				'title' => $metadata['reason'],
+			],
+			null,
+			$metadata,
+			'warning',
+			$this->anonymous( '' )
+		);
+	}
+
+	/**
+	 * Captures XML-RPC method invocations (`xmlrpc_call`).
+	 *
+	 * @param string $method XML-RPC method name (e.g. `wp.getUsersBlogs`, `system.multicall`).
+	 *
+	 * @return void
+	 */
+	public function xmlrpc_called( string $method ): void {
+		$clean_method = substr( sanitize_text_field( $method ), 0, 150 );
+		$suppressed   = $this->throttle_bucket( self::XMLRPC_THROTTLE_PREFIX, '' !== $clean_method ? $clean_method : 'xmlrpc' );
+		if ( null === $suppressed ) {
+			return;
+		}
+
+		$metadata = [
+			'method' => $clean_method,
+		];
+		if ( $suppressed > 0 ) {
+			$metadata['repeated_attempts'] = $suppressed;
+		}
+
+		$this->log(
+			'auth',
+			'xmlrpc_called',
+			[
+				'type'  => 'xmlrpc',
+				'title' => '' !== $clean_method ? $clean_method : 'xmlrpc',
+			],
+			null,
+			$metadata,
+			'warning',
+			$this->anonymous( '' )
+		);
 	}
 
 	/**

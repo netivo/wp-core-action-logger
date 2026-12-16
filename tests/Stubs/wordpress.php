@@ -125,6 +125,8 @@ if ( ! class_exists( 'wpdb' ) ) {
 	 */
 	class wpdb {
 		public string $prefix = 'wp_';
+		public string $last_error = '';
+		public string $last_query = '';
 		/** @var string[] */
 		public array $queries = [];
 		/** @var array<string, array<int, mixed>> */
@@ -211,5 +213,58 @@ if ( ! class_exists( 'WP_Upgrader' ) ) {
 	class Theme_Upgrader extends WP_Upgrader {
 		/** @var array<string, mixed> */
 		public $new_theme_data = [];
+	}
+}
+
+if ( ! class_exists( 'WP_REST_Request' ) ) {
+	class WP_REST_Request {
+		/** @var array<string, string> */
+		private array $headers = [];
+
+		/**
+		 * @param array<string, string> $headers
+		 */
+		public function __construct(
+			array $headers = [],
+			private string $method = 'GET',
+			private string $route = '/'
+		) {
+			foreach ( $headers as $name => $value ) {
+				$this->headers[ strtolower( $name ) ] = $value;
+			}
+		}
+
+		public function get_header( string $key ): ?string {
+			return $this->headers[ strtolower( $key ) ] ?? null;
+		}
+
+		public function get_method(): string {
+			return $this->method;
+		}
+
+		public function get_route(): string {
+			return $this->route;
+		}
+	}
+}
+
+if ( ! class_exists( 'WP_REST_Response' ) ) {
+	class WP_REST_Response {
+		/**
+		 * @param mixed $data
+		 */
+		public function __construct(
+			public mixed $data = null,
+			public int $status = 200
+		) {
+		}
+
+		public function get_status(): int {
+			return $this->status;
+		}
+
+		public function get_data(): mixed {
+			return $this->data;
+		}
 	}
 }

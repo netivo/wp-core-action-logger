@@ -64,6 +64,7 @@ class SystemListener extends AbstractListener {
 		$this->observe( 'upgrader_pre_install', 'before_install', 10, 2 );
 		$this->on( 'upgrader_process_complete', 'upgrade_completed', 10, 2 );
 		$this->on( '_core_updated_successfully', 'core_updated' );
+		$this->on( 'wp_upgrade', 'db_upgraded', 10, 2 );
 		$this->on( 'wp_ajax_edit-theme-plugin-file', 'file_editor_saved', 1 );
 	}
 
@@ -294,6 +295,31 @@ class SystemListener extends AbstractListener {
 			],
 			[],
 			'warning'
+		);
+	}
+
+	/**
+	 * WordPress database schema upgraded (`wp_upgrade`).
+	 *
+	 * @param int|string $wp_db_version         Target DB version.
+	 * @param int|string $wp_current_db_version Previous DB version.
+	 *
+	 * @return void
+	 */
+	public function db_upgraded( int|string $wp_db_version, int|string $wp_current_db_version ): void {
+		$this->log(
+			'system',
+			'db_upgraded',
+			[
+				'type'  => 'database',
+				'title' => 'WordPress Database',
+			],
+			[
+				'db_version' => [
+					'old' => '' === (string) $wp_current_db_version ? null : (string) $wp_current_db_version,
+					'new' => (string) $wp_db_version,
+				],
+			]
 		);
 	}
 

@@ -37,9 +37,34 @@ class FileIntegrityMonitor {
 	public const OPTION = 'nt_action_logger_file_hashes';
 
 	/**
+	 * Non-autoloaded option remembering previously reported PHP files in uploads.
+	 */
+	public const UPLOADS_OPTION = 'nt_action_logger_uploads_php';
+
+	/**
 	 * Maximum file size (2 MB) hashed per file to avoid slow runs.
 	 */
 	public const MAX_FILE_BYTES = 2097152;
+
+	/**
+	 * Maximum directory recursion depth when scanning `wp-content/uploads/`.
+	 */
+	public const UPLOADS_MAX_DEPTH = 6;
+
+	/**
+	 * Maximum filesystem entries visited during one uploads scan.
+	 */
+	public const UPLOADS_MAX_ENTRIES = 5000;
+
+	/**
+	 * Soft wall-clock time budget (seconds) for the uploads executable scan.
+	 */
+	private const UPLOADS_TIME_BUDGET_SECONDS = 1.5;
+
+	/**
+	 * Executable PHP extensions flagged when discovered inside `uploads/`.
+	 */
+	private const SUSPICIOUS_EXTENSIONS = [ 'php', 'phtml', 'phar' ];
 
 	/**
 	 * FileIntegrityMonitor constructor.
@@ -107,7 +132,7 @@ class FileIntegrityMonitor {
 		if ( ! is_array( $previous ) ) {
 			update_option( self::OPTION, $current, false );
 
-			return 0;
+			return $this->scan_uploads();
 		}
 
 		$emitted = 0;
@@ -132,7 +157,190 @@ class FileIntegrityMonitor {
 			update_option( self::OPTION, $current, false );
 		}
 
+		$emitted += $this->scan_uploads();
+
 		return $emitted;
+	}
+
+	/**
+	 * Scans `wp-content/uploads/` (within strict entry/depth/time caps) for
+	 * unexpected executable PHP files and logs newly discovered ones as critical.
+	 *
+	 * @param string|null $base_dir Optional directory override (primarily for tests).
+	 *
+	 * @return int Number of newly discovered suspicious files emitted.
+	 */
+	public function scan_uploads( ?string $base_dir = null ): int {
+		$dir = $base_dir ?? $this->resolve_uploads_dir();
+		if ( '' === $dir || ! is_dir( $dir ) || ! is_readable( $dir ) ) {
+			return 0;
+		}
+
+		$started = microtime( true );
+		$visited = 0;
+		$found   = [];
+		$queue   = [ [ rtrim( str_replace( '\\', '/', $dir ), '/' ), 0 ] ];
+
+		$allowed = [];
+		if ( function_exists( 'apply_filters' ) ) {
+			$filtered = apply_filters( 'netivo_action_logger_allowed_upload_php_paths', [] );
+			if ( is_array( $filtered ) ) {
+				$allowed = array_values( array_filter( $filtered, 'is_string' ) );
+			}
+		}
+
+		while ( [] !== $queue ) {
+			if ( $visited >= self::UPLOADS_MAX_ENTRIES || ( microtime( true ) - $started ) >= self::UPLOADS_TIME_BUDGET_SECONDS ) {
+				break;
+			}
+
+			[ $current_dir, $depth ] = array_shift( $queue );
+			if ( ! is_readable( $current_dir ) ) {
+				continue;
+			}
+
+			$entries = scandir( $current_dir );
+			if ( ! is_array( $entries ) ) {
+				continue;
+			}
+
+			foreach ( $entries as $entry ) {
+				if ( '.' === $entry || '..' === $entry ) {
+					continue;
+				}
+				if ( $visited >= self::UPLOADS_MAX_ENTRIES || ( microtime( true ) - $started ) >= self::UPLOADS_TIME_BUDGET_SECONDS ) {
+					break 2;
+				}
+				++$visited;
+
+				$full = $current_dir . '/' . $entry;
+				if ( is_link( $full ) ) {
+					continue;
+				}
+
+				if ( is_dir( $full ) ) {
+					if ( $depth < self::UPLOADS_MAX_DEPTH ) {
+						$queue[] = [ $full, $depth + 1 ];
+					}
+					continue;
+				}
+
+				if ( ! is_file( $full ) ) {
+					continue;
+				}
+
+				$ext = strtolower( (string) pathinfo( $full, PATHINFO_EXTENSION ) );
+				if ( ! in_array( $ext, self::SUSPICIOUS_EXTENSIONS, true ) ) {
+					continue;
+				}
+
+				$rel = $this->uploads_relative_path( $full, $dir );
+				if ( in_array( $rel, $allowed, true ) ) {
+					continue;
+				}
+
+				$size          = filesize( $full );
+				$found[ $rel ] = [
+					'extension'  => $ext,
+					'size_bytes' => false !== $size ? $size : 0,
+				];
+			}
+		}
+
+		ksort( $found );
+		$current_paths = array_keys( $found );
+		$previous_raw  = get_option( self::UPLOADS_OPTION, [] );
+		$previous      = is_array( $previous_raw ) ? array_values( array_filter( $previous_raw, 'is_string' ) ) : [];
+
+		$emitted = 0;
+		foreach ( $found as $rel => $meta ) {
+			if ( in_array( $rel, $previous, true ) ) {
+				continue;
+			}
+
+			$this->emit_suspicious_upload( $rel, $meta['extension'], $meta['size_bytes'] );
+			++$emitted;
+		}
+
+		if ( $current_paths !== $previous ) {
+			update_option( self::UPLOADS_OPTION, $current_paths, false );
+		}
+
+		return $emitted;
+	}
+
+	/**
+	 * Resolves the active uploads base directory without throwing in minimal environments.
+	 *
+	 * @return string
+	 */
+	private function resolve_uploads_dir(): string {
+		if ( ! function_exists( 'wp_upload_dir' ) ) {
+			return '';
+		}
+
+		try {
+			$upload = wp_upload_dir( null, false );
+			if ( false === $upload['error'] ) {
+				return $upload['basedir'];
+			}
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+
+		return '';
+	}
+
+	/**
+	 * Formats a suspicious upload path relative to ABSPATH when inside it, otherwise relative to `$uploads_dir`.
+	 *
+	 * @param string $abs         Absolute file path.
+	 * @param string $uploads_dir Base uploads directory.
+	 *
+	 * @return string
+	 */
+	private function uploads_relative_path( string $abs, string $uploads_dir ): string {
+		$normalized = str_replace( '\\', '/', $abs );
+		$root       = defined( 'ABSPATH' ) ? rtrim( str_replace( '\\', '/', (string) ABSPATH ), '/' ) . '/' : '';
+		if ( '' !== $root && str_starts_with( $normalized, $root ) ) {
+			return substr( $normalized, strlen( $root ) );
+		}
+
+		$base = rtrim( str_replace( '\\', '/', $uploads_dir ), '/' ) . '/';
+		if ( str_starts_with( $normalized, $base ) ) {
+			return substr( $normalized, strlen( $base ) );
+		}
+
+		return basename( $normalized );
+	}
+
+	/**
+	 * Emits one `suspicious_upload_file` event to the sink.
+	 *
+	 * @param string $relative_path Relative path of the detected PHP file.
+	 * @param string $extension     Detected file extension.
+	 * @param int    $size_bytes    File size in bytes.
+	 *
+	 * @return void
+	 */
+	private function emit_suspicious_upload( string $relative_path, string $extension, int $size_bytes ): void {
+		$event = EventPayload::create(
+			category: 'system',
+			action: 'suspicious_upload_file',
+			actor: new Actor(),
+			entity: [
+				'type'  => 'file',
+				'title' => $relative_path,
+			],
+			changes: null,
+			metadata: [
+				'extension'  => $extension,
+				'size_bytes' => $size_bytes,
+				'context'    => 'cron',
+			],
+			severity: 'critical'
+		);
+		$this->sink->dispatch( $event );
 	}
 
 	/**

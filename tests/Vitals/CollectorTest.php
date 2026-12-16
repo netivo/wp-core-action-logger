@@ -53,8 +53,8 @@ final class CollectorTest extends TestCase {
 	}
 
 	/**
-	 * @param array<string, mixed>                                 $config Config overrides.
-	 * @param array{public_key: string, sample_rate: float}|null $remote Dashboard settings.
+	 * @param array<string, mixed>                                                        $config Config overrides.
+	 * @param array{public_key: string, sample_rate: float, capture_js_errors?: bool}|null $remote Dashboard settings.
 	 */
 	private function collector( array $config = [], ?array $remote = [ 'public_key' => self::PUBLIC_KEY, 'sample_rate' => 1.0 ] ): Collector {
 		$remote_config = Mockery::mock( RemoteConfig::class );
@@ -167,5 +167,93 @@ final class CollectorTest extends TestCase {
 			],
 			$this->collector()->page_context()
 		);
+	}
+
+	public function test_loads_errors_only_mode_on_frontend_for_administrators_when_capture_js_errors_is_enabled(): void {
+		$this->state['is_front_page']      = true;
+		$this->state['is_user_logged_in']  = true;
+		$this->state['can:manage_options'] = true;
+
+		$settings = $this->collector(
+			[],
+			[
+				'public_key'        => self::PUBLIC_KEY,
+				'sample_rate'       => 1.0,
+				'capture_js_errors' => true,
+			]
+		)->settings();
+
+		self::assertIsArray( $settings );
+		self::assertFalse( $settings['measureVitals'] ?? true );
+		self::assertTrue( $settings['captureJsErrors'] ?? false );
+		self::assertSame( 0.0, $settings['sampleRate'] ?? null );
+		self::assertSame( 'https://logger.example/api/v1/ingest/browser-errors', $settings['errorEndpoint'] ?? null );
+	}
+
+	public function test_admin_settings_requires_admin_and_capture_js_errors_and_respects_filter(): void {
+		$this->state['is_admin'] = true;
+		Functions\when( 'get_current_screen' )->justReturn( (object) [ 'id' => 'edit-shop_order' ] );
+
+		self::assertNull( $this->collector()->admin_settings() );
+
+		$collector = $this->collector(
+			[],
+			[
+				'public_key'        => self::PUBLIC_KEY,
+				'sample_rate'       => 1.0,
+				'capture_js_errors' => true,
+			]
+		);
+
+		$settings = $collector->admin_settings();
+		self::assertSame(
+			[
+				'endpoint'        => 'https://logger.example/api/v1/ingest/vitals',
+				'errorEndpoint'   => 'https://logger.example/api/v1/ingest/browser-errors',
+				'key'             => self::PUBLIC_KEY,
+				'sampleRate'      => 0.0,
+				'measureVitals'   => false,
+				'captureJsErrors' => true,
+				'pageType'        => 'admin:edit-shop_order',
+			],
+			$settings
+		);
+
+		Filters\expectApplied( Collector::ADMIN_FILTER )->once()->andReturn( false );
+		self::assertNull( $collector->admin_settings() );
+	}
+
+	public function test_enqueue_admin_prints_errors_only_inline_config_when_enabled(): void {
+		$this->state['is_admin'] = true;
+		Functions\when( 'get_current_screen' )->justReturn( (object) [ 'id' => 'dashboard' ] );
+		Functions\expect( 'wp_register_script' )->once()->with(
+			Collector::HANDLE,
+			self::SCRIPT,
+			[],
+			Mockery::type( 'string' ),
+			[
+				'in_footer' => true,
+				'strategy'  => 'defer',
+			]
+		);
+		Functions\expect( 'wp_add_inline_script' )->once()->with(
+			Collector::HANDLE,
+			Mockery::on(
+				static fn ( string $inline ): bool => str_contains( $inline, '"measureVitals":false' )
+					&& str_contains( $inline, '"captureJsErrors":true' )
+					&& str_contains( $inline, '"pageType":"admin:dashboard"' )
+			),
+			'before'
+		);
+		Functions\expect( 'wp_enqueue_script' )->once()->with( Collector::HANDLE );
+
+		$this->collector(
+			[],
+			[
+				'public_key'        => self::PUBLIC_KEY,
+				'sample_rate'       => 1.0,
+				'capture_js_errors' => true,
+			]
+		)->enqueue_admin();
 	}
 }

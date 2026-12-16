@@ -221,6 +221,46 @@ final class ConfigTest extends TestCase {
 		self::assertTrue( $config->is_enabled() );
 	}
 
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_from_constants_only_and_emergency_fatal_cooldown_normalization(): void {
+		define( 'NETIVO_ACTION_LOGGER_API_URL', 'https://logger.example.com' );
+		define( 'NETIVO_ACTION_LOGGER_API_KEY', self::KEY );
+		define( 'NETIVO_ACTION_LOGGER_EMERGENCY_FATAL_COOLDOWN', 120 );
+
+		$early = Config::from_constants_only();
+		self::assertTrue( $early->is_active() );
+		self::assertSame( 120, $early->emergency_fatal_cooldown() );
+
+		self::assertSame( 60, Config::from_array( [] )->emergency_fatal_cooldown() );
+		self::assertSame( 0, Config::from_array( [ 'emergency_fatal_cooldown' => 0 ] )->emergency_fatal_cooldown() );
+		self::assertSame( 10, Config::from_array( [ 'emergency_fatal_cooldown' => 3 ] )->emergency_fatal_cooldown() );
+		self::assertSame( 3600, Config::from_array( [ 'emergency_fatal_cooldown' => 9999 ] )->emergency_fatal_cooldown() );
+		self::assertTrue( Config::from_array( [] )->capture_runtime_errors() );
+		self::assertFalse( Config::from_array( [ 'capture_runtime_errors' => false ] )->capture_runtime_errors() );
+	}
+
+	#[RunInSeparateProcess]
+	#[PreserveGlobalState( false )]
+	public function test_capture_runtime_errors_constant_disables_non_fatal_handler(): void {
+		define( 'NETIVO_ACTION_LOGGER_CAPTURE_RUNTIME_ERRORS', false );
+		self::assertFalse( Config::from_constants_only()->capture_runtime_errors() );
+	}
+
+	public function test_diagnostics_and_memory_warn_percent_normalization(): void {
+		$defaults = Config::from_array( [] );
+		self::assertTrue( $defaults->capture_db_errors() );
+		self::assertTrue( $defaults->capture_endpoint_errors() );
+		self::assertSame( 80, $defaults->memory_warn_percent() );
+
+		self::assertFalse( Config::from_array( [ 'capture_db_errors' => false ] )->capture_db_errors() );
+		self::assertFalse( Config::from_array( [ 'capture_endpoint_errors' => false ] )->capture_endpoint_errors() );
+		self::assertSame( 0, Config::from_array( [ 'memory_warn_percent' => 0 ] )->memory_warn_percent() );
+		self::assertSame( 50, Config::from_array( [ 'memory_warn_percent' => 10 ] )->memory_warn_percent() );
+		self::assertSame( 99, Config::from_array( [ 'memory_warn_percent' => 150 ] )->memory_warn_percent() );
+		self::assertSame( 85, Config::from_array( [ 'memory_warn_percent' => '85' ] )->memory_warn_percent() );
+	}
+
 	private function register_theme( array $configuration ): void {
 		$theme = new class( $configuration ) extends Theme {
 			/**

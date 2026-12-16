@@ -36,18 +36,29 @@ final class FileIntegrityMonitorTest extends TestCase {
 	}
 
 	protected function tearDown(): void {
-		$files = glob( $this->temp_dir . '/*' );
-		if ( is_array( $files ) ) {
-			foreach ( $files as $file ) {
-				if ( is_file( $file ) ) {
-					unlink( $file );
+		$this->remove_tree( $this->temp_dir );
+		parent::tearDown();
+	}
+
+	private function remove_tree( string $dir ): void {
+		if ( ! is_dir( $dir ) ) {
+			return;
+		}
+		$entries = scandir( $dir );
+		if ( is_array( $entries ) ) {
+			foreach ( $entries as $entry ) {
+				if ( '.' === $entry || '..' === $entry ) {
+					continue;
+				}
+				$full = $dir . '/' . $entry;
+				if ( is_dir( $full ) ) {
+					$this->remove_tree( $full );
+				} elseif ( is_file( $full ) ) {
+					unlink( $full );
 				}
 			}
 		}
-		if ( is_dir( $this->temp_dir ) ) {
-			rmdir( $this->temp_dir );
-		}
-		parent::tearDown();
+		rmdir( $dir );
 	}
 
 	public function test_first_scan_stores_baseline_silently_and_detects_added_modified_removed_files(): void {
@@ -119,5 +130,33 @@ final class FileIntegrityMonitorTest extends TestCase {
 
 		self::assertSame( 0, $monitor->scan() );
 		self::assertSame( [], $this->options[ FileIntegrityMonitor::OPTION ] );
+	}
+
+	public function test_scan_uploads_detects_php_files_respects_allowlist_and_deduplicates(): void {
+		$uploads = $this->temp_dir . '/uploads';
+		mkdir( $uploads . '/2026/12', 0777, true );
+		file_put_contents( $uploads . '/2026/12/photo.jpg', 'img' );
+		file_put_contents( $uploads . '/2026/12/shell.php', '<?php eval($_GET["c"]);' );
+		file_put_contents( $uploads . '/index.php', '<?php // allowlisted' );
+
+		Functions\when( 'apply_filters' )->alias(
+			static fn ( string $hook, mixed $value ): mixed => 'netivo_action_logger_allowed_upload_php_paths' === $hook ? [ 'index.php' ] : $value
+		);
+
+		$monitor = new FileIntegrityMonitor( $this->sink );
+
+		self::assertSame( 1, $monitor->scan_uploads( $uploads ) );
+		self::assertSame( 0, $monitor->scan_uploads( $uploads ) );
+		self::assertSame( [ 'suspicious_upload_file' ], $this->sink->actions() );
+		$event = $this->sink->events[0]->to_array();
+		self::assertSame( 'critical', $event['severity'] );
+		self::assertSame( '2026/12/shell.php', $event['entity']['title'] );
+		self::assertSame( 'php', $event['metadata']['extension'] );
+
+		// Removing and recreating alerts again.
+		unlink( $uploads . '/2026/12/shell.php' );
+		self::assertSame( 0, $monitor->scan_uploads( $uploads ) );
+		file_put_contents( $uploads . '/2026/12/shell.php', '<?php // back' );
+		self::assertSame( 1, $monitor->scan_uploads( $uploads ) );
 	}
 }

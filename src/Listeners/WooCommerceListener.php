@@ -10,10 +10,12 @@ namespace Netivo\Module\ActionLogger\Listeners;
 use DateTimeInterface;
 use Netivo\Module\ActionLogger\Payload\EventPayload;
 use Netivo\Module\ActionLogger\Payload\Redactor;
+use Throwable;
 use WC_Coupon;
 use WC_Order;
 use WC_Order_Refund;
 use WC_Product;
+use WP_Error;
 use WP_Post;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -75,6 +77,21 @@ class WooCommerceListener extends AbstractListener {
 	private const CLEAR_SETTING_VALUES = [ 'yes', 'no', '' ];
 
 	/**
+	 * Transient throttling webhook delivery failure logs (per 5-minute window).
+	 */
+	public const WEBHOOK_RATE_CAP_TRANSIENT = 'nt_action_logger_wc_wh_cap';
+
+	/**
+	 * Maximum webhook delivery failures logged per 5-minute window.
+	 */
+	public const WEBHOOK_RATE_CAP_LIMIT = 10;
+
+	/**
+	 * Rate-limit window for webhook failure logs in seconds (5 minutes).
+	 */
+	private const WEBHOOK_RATE_CAP_WINDOW_SECONDS = 300;
+
+	/**
 	 * Pending product/coupon changes captured before save, keyed by "<kind>:<id>".
 	 *
 	 * @var array<string, array<string, array{old: mixed, new: mixed}>>
@@ -87,6 +104,20 @@ class WooCommerceListener extends AbstractListener {
 	 * @var array<string, array{old: mixed, new: mixed}>|null
 	 */
 	private ?array $settings_changes = null;
+
+	/**
+	 * Prevents duplicate `wc_db_upgraded` events within the same request.
+	 *
+	 * @var bool
+	 */
+	private bool $db_upgraded_logged = false;
+
+	/**
+	 * Prevents duplicate `webhook_disabled` events for the same webhook ID per request.
+	 *
+	 * @var array<int, true>
+	 */
+	private array $disabled_webhooks = [];
 
 	/**
 	 * Hooks the listener into WordPress.
@@ -114,6 +145,10 @@ class WooCommerceListener extends AbstractListener {
 		$this->on( 'woocommerce_update_options', 'settings_save_started' );
 		$this->on( 'updated_option', 'option_updated', 10, 3 );
 		$this->on( 'woocommerce_settings_saved', 'settings_saved' );
+		$this->on( 'woocommerce_updated', 'wc_db_upgraded' );
+		$this->on( 'woocommerce_db_updated', 'wc_db_upgraded' );
+		$this->on( 'woocommerce_webhook_delivery', 'webhook_delivered', 10, 5 );
+		$this->on( 'woocommerce_webhook_updated', 'webhook_updated' );
 	}
 
 	/**
@@ -351,7 +386,13 @@ class WooCommerceListener extends AbstractListener {
 	 * @return void
 	 */
 	public function option_updated( string $option, mixed $old_value, mixed $value ): void {
-		if ( null === $this->settings_changes || ! str_starts_with( $option, 'woocommerce_' ) ) {
+		if ( ! str_starts_with( $option, 'woocommerce_' ) ) {
+			return;
+		}
+
+		if ( null === $this->settings_changes ) {
+			$this->maybe_log_oob_gateway_option( $option, $old_value, $value );
+
 			return;
 		}
 
@@ -403,6 +444,249 @@ class WooCommerceListener extends AbstractListener {
 			array_filter( [ 'section' => $section ] ),
 			in_array( $tab, [ 'checkout', 'advanced' ], true ) ? 'warning' : 'info'
 		);
+	}
+
+	/**
+	 * WooCommerce database update completed (`woocommerce_updated` / `woocommerce_db_updated`).
+	 *
+	 * @return void
+	 */
+	public function wc_db_upgraded(): void {
+		if ( $this->db_upgraded_logged ) {
+			return;
+		}
+		$this->db_upgraded_logged = true;
+
+		$db_version = get_option( 'woocommerce_db_version', '' );
+		$metadata   = [];
+		if ( is_string( $db_version ) && '' !== $db_version ) {
+			$metadata['db_version'] = $db_version;
+		}
+		if ( defined( 'WC_VERSION' ) ) {
+			$metadata['wc_version'] = (string) constant( 'WC_VERSION' );
+		}
+
+		$this->log(
+			'woocommerce',
+			'wc_db_upgraded',
+			[
+				'type'  => 'database',
+				'title' => 'WooCommerce Database',
+			],
+			null,
+			$metadata
+		);
+	}
+
+	/**
+	 * Captures failing WooCommerce webhook deliveries (`WP_Error` or HTTP >= 400).
+	 *
+	 * @param mixed $http_args  HTTP request args (unused).
+	 * @param mixed $response   Response array or `WP_Error`.
+	 * @param mixed $duration   Delivery duration in seconds.
+	 * @param mixed $arg        Webhook payload arg (unused).
+	 * @param int   $webhook_id Webhook ID.
+	 *
+	 * @return void
+	 */
+	public function webhook_delivered( mixed $http_args, mixed $response, mixed $duration, mixed $arg, int $webhook_id = 0 ): void {
+		unset( $http_args, $arg );
+
+		$is_error    = $response instanceof WP_Error;
+		$status_code = $is_error ? 0 : (int) wp_remote_retrieve_response_code( $response );
+
+		if ( ! $is_error && $status_code < 400 ) {
+			return;
+		}
+
+		if ( ! $this->consume_webhook_rate_cap() ) {
+			return;
+		}
+
+		$ctx      = $this->webhook_context( $webhook_id );
+		$metadata = array_filter(
+			[
+				'topic'       => $ctx['topic'],
+				'host'        => $ctx['host'],
+				'path'        => $ctx['path'],
+				'status_code' => $is_error ? null : $status_code,
+				'duration_ms' => is_numeric( $duration ) ? (int) round( (float) $duration * 1000 ) : null,
+			],
+			static fn ( mixed $v ): bool => null !== $v && '' !== $v
+		);
+
+		if ( $is_error ) {
+			$error_code = (string) $response->get_error_code();
+			$error_msg  = substr( Redactor::mask_credentials( sanitize_text_field( $response->get_error_message() ) ), 0, 500 );
+			if ( '' !== $error_code ) {
+				$metadata['wp_error_code'] = $error_code;
+			}
+			if ( '' !== $error_msg ) {
+				$metadata['error_message'] = $error_msg;
+			}
+		}
+
+		$this->log(
+			'woocommerce',
+			'webhook_delivery_failed',
+			[
+				'type'  => 'wc_webhook',
+				'id'    => $webhook_id,
+				'title' => $ctx['title'],
+			],
+			null,
+			$metadata,
+			'warning'
+		);
+	}
+
+	/**
+	 * Logs when a WooCommerce webhook transitions to `disabled` (e.g. after repeated delivery failures).
+	 *
+	 * @param int $webhook_id Webhook ID.
+	 *
+	 * @return void
+	 */
+	public function webhook_updated( int $webhook_id ): void {
+		if ( $webhook_id <= 0 || isset( $this->disabled_webhooks[ $webhook_id ] ) ) {
+			return;
+		}
+
+		$ctx = $this->webhook_context( $webhook_id );
+		if ( 'disabled' !== $ctx['status'] ) {
+			return;
+		}
+
+		$this->disabled_webhooks[ $webhook_id ] = true;
+		$metadata                               = array_filter(
+			[
+				'topic'         => $ctx['topic'],
+				'host'          => $ctx['host'],
+				'path'          => $ctx['path'],
+				'failure_count' => $ctx['failure_count'],
+			],
+			static fn ( mixed $v ): bool => null !== $v && '' !== $v
+		);
+
+		$this->log(
+			'woocommerce',
+			'webhook_disabled',
+			[
+				'type'  => 'wc_webhook',
+				'id'    => $webhook_id,
+				'title' => $ctx['title'],
+			],
+			null,
+			$metadata,
+			'critical'
+		);
+	}
+
+	/**
+	 * Logs out-of-band modifications to `woocommerce_*_settings` payment/gateway options
+	 * outside WooCommerce's settings save lifecycle, with secrets redacted.
+	 *
+	 * @param string $option    Option name.
+	 * @param mixed  $old_value Previous value.
+	 * @param mixed  $value     New value.
+	 *
+	 * @return void
+	 */
+	private function maybe_log_oob_gateway_option( string $option, mixed $old_value, mixed $value ): void {
+		if ( 1 !== preg_match( '/^woocommerce_[a-z0-9_-]+_settings$/', $option ) ) {
+			return;
+		}
+		if ( ! is_array( $old_value ) && ! is_array( $value ) ) {
+			return;
+		}
+
+		$old  = is_array( $old_value ) ? $old_value : [];
+		$new  = is_array( $value ) ? $value : [];
+		$diff = EventPayload::diff( $old, $new );
+		if ( [] === $diff ) {
+			return;
+		}
+
+		$masked = [];
+		foreach ( $diff as $key => $change ) {
+			$masked[ $option . '.' . $key ] = [
+				'old' => $this->clear_or_masked( $change['old'] ),
+				'new' => $this->clear_or_masked( $change['new'] ),
+			];
+		}
+
+		$this->log(
+			'woocommerce',
+			'payment_gateway_option_changed_oob',
+			[
+				'type'  => 'wc_settings',
+				'title' => $option,
+				'slug'  => $option,
+			],
+			$masked,
+			[
+				'option'       => $option,
+				'changed_keys' => array_keys( $masked ),
+			],
+			'critical'
+		);
+	}
+
+	/**
+	 * Resolves safe, URL-redacted metadata for a WooCommerce webhook ID.
+	 *
+	 * @param int $webhook_id Webhook ID.
+	 *
+	 * @return array{title: string, topic: string, host: string, path: string, status: string, failure_count: int|null}
+	 */
+	private function webhook_context( int $webhook_id ): array {
+		/** @var mixed $hook */
+		$hook     = $webhook_id > 0 && function_exists( 'wc_get_webhook' ) ? wc_get_webhook( $webhook_id ) : null;
+		$name     = is_object( $hook ) && method_exists( $hook, 'get_name' ) ? (string) $hook->get_name() : '';
+		$topic    = is_object( $hook ) && method_exists( $hook, 'get_topic' ) ? (string) $hook->get_topic() : '';
+		$url      = is_object( $hook ) && method_exists( $hook, 'get_delivery_url' ) ? (string) $hook->get_delivery_url() : '';
+		$status   = is_object( $hook ) && method_exists( $hook, 'get_status' ) ? (string) $hook->get_status() : '';
+		$failures = is_object( $hook ) && method_exists( $hook, 'get_failure_count' ) ? (int) $hook->get_failure_count() : null;
+
+		$host = '' !== $url ? strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ) : '';
+		$path = '' !== $url ? (string) wp_parse_url( $url, PHP_URL_PATH ) : '';
+		if ( '' !== $url && '' === $path ) {
+			$path = '/';
+		}
+
+		$title = '' !== $name ? $name : ( '' !== $topic ? $topic : ( '' !== $host ? $host : 'Webhook #' . $webhook_id ) );
+
+		return [
+			'title'         => substr( $title, 0, 250 ),
+			'topic'         => $topic,
+			'host'          => $host,
+			'path'          => $path,
+			'status'        => $status,
+			'failure_count' => $failures,
+		];
+	}
+
+	/**
+	 * Checks and increments the 5-minute webhook delivery failure rate cap.
+	 *
+	 * @return bool
+	 */
+	private function consume_webhook_rate_cap(): bool {
+		if ( ! function_exists( 'get_transient' ) || ! function_exists( 'set_transient' ) ) {
+			return true;
+		}
+
+		try {
+			$recent = (int) get_transient( self::WEBHOOK_RATE_CAP_TRANSIENT );
+			if ( $recent >= self::WEBHOOK_RATE_CAP_LIMIT ) {
+				return false;
+			}
+			set_transient( self::WEBHOOK_RATE_CAP_TRANSIENT, $recent + 1, self::WEBHOOK_RATE_CAP_WINDOW_SECONDS );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+
+		return true;
 	}
 
 	/**

@@ -30,6 +30,9 @@ final class ModuleTest extends TestCase {
 			static fn ( string $name ) => in_array( $name, [ Queue::VERSION_OPTION, ErrorQueue::VERSION_OPTION ], true ) ? Queue::DB_VERSION : false
 		);
 		Functions\when( 'is_admin' )->justReturn( false );
+		// EarlyFatal/RuntimeInterceptor install global PHP handlers; stub them so tests do not leak handler state.
+		Functions\when( 'register_shutdown_function' )->justReturn( null );
+		Functions\when( 'set_error_handler' )->justReturn( null );
 	}
 
 	protected function tearDown(): void {

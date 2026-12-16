@@ -9,9 +9,11 @@ namespace Netivo\Module\ActionLogger\Health;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use Netivo\Module\ActionLogger\Payload\ErrorPayload;
 use Netivo\Module\ActionLogger\Payload\Redactor;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\DeliveryResult;
+use Netivo\Module\ActionLogger\Transport\ErrorSink;
 use Throwable;
 use wpdb;
 
@@ -42,6 +44,11 @@ class CronMonitor {
 	public const LAST_SENT_OPTION = 'nt_action_logger_health_last_sent';
 
 	/**
+	 * Transient throttling object cache failure alerts (seconds).
+	 */
+	public const OC_ERROR_CAP_TRANSIENT = 'nt_action_logger_oc_err_cap';
+
+	/**
 	 * Minimum interval between background health snapshot uploads (15 minutes).
 	 */
 	public const REPORT_INTERVAL = 900;
@@ -69,9 +76,13 @@ class CronMonitor {
 	/**
 	 * CronMonitor constructor.
 	 *
-	 * @param Client $client Ingestion API client.
+	 * @param Client         $client     Ingestion API client.
+	 * @param ErrorSink|null $error_sink Optional error sink for unhealthy object cache drop-ins.
 	 */
-	public function __construct( private readonly Client $client ) {
+	public function __construct(
+		private readonly Client $client,
+		private readonly ?ErrorSink $error_sink = null
+	) {
 	}
 
 	/**
@@ -125,6 +136,11 @@ class CronMonitor {
 		$now  = $now ?? time();
 		$cron = $this->inspect_wp_cron( $now );
 		$as   = $this->inspect_action_scheduler( $now );
+		$oc   = $this->inspect_object_cache();
+
+		if ( $oc['dropin'] && false === $oc['healthy'] && null !== $this->error_sink ) {
+			$this->report_unhealthy_object_cache( $oc );
+		}
 
 		$last_cron = get_option( self::LAST_CRON_OPTION, '' );
 
@@ -139,8 +155,181 @@ class CronMonitor {
 			'as_past_due_count'    => $as['past_due_count'],
 			'as_top_failed_hooks'  => $as['top_failed_hooks'],
 			'as_recent_failures'   => $as['recent_failures'],
+			'object_cache_dropin'  => $oc['dropin'],
+			'object_cache_healthy' => $oc['healthy'],
+			'object_cache_backend' => $oc['backend'],
 			'reported_at'          => ( new DateTimeImmutable( '@' . $now ) )->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'c' ),
 		];
+	}
+
+	/**
+	 * Inspects whether an external object cache drop-in (`object-cache.php`) is
+	 * present and responds cleanly to an ephemeral set/get probe.
+	 *
+	 * @return array{dropin: bool, healthy: bool|null, backend: string|null, error: string|null}
+	 */
+	public function inspect_object_cache(): array {
+		$has_dropin_file = defined( 'WP_CONTENT_DIR' ) && is_file( WP_CONTENT_DIR . '/object-cache.php' );
+		$ext_active      = $this->is_ext_object_cache();
+		$dropin          = $has_dropin_file || ( true === $ext_active );
+
+		if ( ! $dropin ) {
+			return [
+				'dropin'  => false,
+				'healthy' => null,
+				'backend' => null,
+				'error'   => null,
+			];
+		}
+
+		$backend = $this->detect_cache_backend();
+
+		if ( false === $ext_active ) {
+			return [
+				'dropin'  => true,
+				'healthy' => false,
+				'backend' => $backend,
+				'error'   => 'Object cache drop-in exists but wp_using_ext_object_cache() returned false.',
+			];
+		}
+
+		$cache = $GLOBALS['wp_object_cache'] ?? null;
+		if ( is_object( $cache ) && method_exists( $cache, 'redis_status' ) ) {
+			try {
+				if ( ! $cache->redis_status() ) {
+					return [
+						'dropin'  => true,
+						'healthy' => false,
+						'backend' => 'redis',
+						'error'   => 'Redis object cache reports a disconnected status.',
+					];
+				}
+			} catch ( Throwable $e ) {
+				return [
+					'dropin'  => true,
+					'healthy' => false,
+					'backend' => 'redis',
+					'error'   => 'Redis status check failed: ' . $e->getMessage(),
+				];
+			}
+		}
+
+		if ( function_exists( 'wp_cache_set' ) && function_exists( 'wp_cache_get' ) ) {
+			try {
+				$probe_key   = 'nt_al_oc_probe';
+				$probe_group = 'nt_al_health';
+				$probe_token = 'probe_' . bin2hex( random_bytes( 4 ) );
+				$written     = wp_cache_set( $probe_key, $probe_token, $probe_group, 300 );
+				$read_back   = $written ? wp_cache_get( $probe_key, $probe_group, true ) : false;
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( $probe_key, $probe_group );
+				}
+				if ( $read_back !== $probe_token ) {
+					return [
+						'dropin'  => true,
+						'healthy' => false,
+						'backend' => $backend,
+						'error'   => 'External object cache set/get round-trip probe failed.',
+					];
+				}
+			} catch ( Throwable $e ) {
+				return [
+					'dropin'  => true,
+					'healthy' => false,
+					'backend' => $backend,
+					'error'   => 'External object cache probe threw: ' . $e->getMessage(),
+				];
+			}
+		}
+
+		return [
+			'dropin'  => true,
+			'healthy' => true,
+			'backend' => $backend,
+			'error'   => null,
+		];
+	}
+
+	/**
+	 * Sends a throttled warning to the error sink when an external object cache drop-in fails checks.
+	 *
+	 * @param array{dropin: bool, healthy: bool|null, backend: string|null, error: string|null} $oc Object cache status.
+	 *
+	 * @return void
+	 */
+	private function report_unhealthy_object_cache( array $oc ): void {
+		if ( null === $this->error_sink ) {
+			return;
+		}
+
+		if ( function_exists( 'get_transient' ) && function_exists( 'set_transient' ) ) {
+			try {
+				if ( false !== get_transient( self::OC_ERROR_CAP_TRANSIENT ) ) {
+					return;
+				}
+				set_transient( self::OC_ERROR_CAP_TRANSIENT, 1, self::REPORT_INTERVAL );
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
+
+		try {
+			$this->error_sink->dispatch(
+				ErrorPayload::create(
+					'object_cache',
+					'warning',
+					$oc['error'] ?? 'External object cache appears unhealthy.',
+					null,
+					null,
+					null,
+					[
+						'cache_backend' => $oc['backend'] ?? 'external',
+					]
+				)
+			);
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
+	 * Evaluates `wp_using_ext_object_cache()` safely without throwing if unavailable.
+	 *
+	 * @return bool|null Null when the function is unavailable.
+	 */
+	private function is_ext_object_cache(): ?bool {
+		if ( ! function_exists( 'wp_using_ext_object_cache' ) ) {
+			return null;
+		}
+
+		try {
+			return (bool) wp_using_ext_object_cache();
+		} catch ( Throwable $e ) {
+			unset( $e );
+
+			return null;
+		}
+	}
+
+	/**
+	 * Infers the external object cache backend name from `$GLOBALS['wp_object_cache']`.
+	 *
+	 * @return string
+	 */
+	private function detect_cache_backend(): string {
+		$cache = $GLOBALS['wp_object_cache'] ?? null;
+		if ( ! is_object( $cache ) ) {
+			return 'external';
+		}
+
+		$class = strtolower( get_class( $cache ) );
+		foreach ( [ 'redis', 'memcached', 'memcache', 'litespeed', 'apcu' ] as $candidate ) {
+			if ( str_contains( $class, $candidate ) ) {
+				return 'memcache' === $candidate ? 'memcached' : $candidate;
+			}
+		}
+
+		return 'external';
 	}
 
 	/**

@@ -163,4 +163,15 @@ final class SystemListenerTest extends ListenerTestCase {
 			$_POST = $post_backup;
 		}
 	}
+
+	public function test_logs_wordpress_database_upgrade(): void {
+		$this->fire( 'wp_upgrade', 58975, 57155 );
+
+		$event = $this->last();
+		self::assertSame( 'system', $event['category'] );
+		self::assertSame( 'db_upgraded', $event['action'] );
+		self::assertSame( 'info', $event['severity'] );
+		self::assertSame( [ 'type' => 'database', 'title' => 'WordPress Database' ], $event['entity'] );
+		self::assertSame( [ 'db_version' => [ 'old' => '57155', 'new' => '58975' ] ], $event['changes'] );
+	}
 }

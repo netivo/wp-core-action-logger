@@ -6,10 +6,13 @@ namespace Netivo\Module\ActionLogger\Tests\Health;
 
 use ActionScheduler_Store;
 use Brain\Monkey\Functions;
+use Mockery;
 use Netivo\Module\ActionLogger\Health\CronMonitor;
+use Netivo\Module\ActionLogger\Payload\ErrorPayload;
 use Netivo\Module\ActionLogger\Tests\TestCase;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\DeliveryResult;
+use Netivo\Module\ActionLogger\Transport\ErrorSink;
 use wpdb;
 
 final class CronMonitorTest extends TestCase {
@@ -140,5 +143,56 @@ final class CronMonitorTest extends TestCase {
 		self::assertNull( $monitor->report( false ) );
 		self::assertNotNull( $monitor->report( true ) );
 		self::assertArrayHasKey( CronMonitor::LAST_CRON_OPTION, $this->options );
+	}
+
+	public function test_reports_object_cache_healthy_and_dispatches_error_when_unhealthy(): void {
+		Functions\when( '_get_cron_array' )->justReturn( [] );
+		Functions\when( 'get_transient' )->justReturn( false );
+		Functions\when( 'set_transient' )->justReturn( true );
+
+		$client = $this->createStub( Client::class );
+		$absent = ( new CronMonitor( $client ) )->collect( 1_750_000_000 );
+		self::assertFalse( $absent['object_cache_dropin'] );
+		self::assertNull( $absent['object_cache_healthy'] );
+
+		Functions\when( 'wp_using_ext_object_cache' )->justReturn( true );
+		$store = [];
+		Functions\when( 'wp_cache_set' )->alias(
+			static function ( string $key, mixed $value, string $group ) use ( &$store ): bool {
+				$store[ $group . ':' . $key ] = $value;
+
+				return true;
+			}
+		);
+		Functions\when( 'wp_cache_get' )->alias(
+			static function ( string $key, string $group ) use ( &$store ): mixed {
+				return $store[ $group . ':' . $key ] ?? false;
+			}
+		);
+		Functions\when( 'wp_cache_delete' )->justReturn( true );
+
+		$healthy = ( new CronMonitor( $client ) )->collect( 1_750_000_000 );
+		self::assertTrue( $healthy['object_cache_dropin'] );
+		self::assertTrue( $healthy['object_cache_healthy'] );
+
+		Functions\when( 'wp_cache_set' )->justReturn( false );
+		$dispatched = [];
+		$sink       = Mockery::mock( ErrorSink::class );
+		$sink->shouldReceive( 'dispatch' )->once()->with(
+			Mockery::on(
+				static function ( ErrorPayload $payload ) use ( &$dispatched ): bool {
+					$dispatched[] = $payload->to_array();
+
+					return true;
+				}
+			)
+		);
+
+		$unhealthy = ( new CronMonitor( $client, $sink ) )->collect( 1_750_000_000 );
+		self::assertTrue( $unhealthy['object_cache_dropin'] );
+		self::assertFalse( $unhealthy['object_cache_healthy'] );
+		self::assertCount( 1, $dispatched );
+		self::assertSame( 'object_cache', $dispatched[0]['source'] );
+		self::assertSame( 'warning', $dispatched[0]['level'] );
 	}
 }

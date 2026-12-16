@@ -142,4 +142,51 @@ final class AuthListenerTest extends ListenerTestCase {
 		self::assertSame( [ 'uuid' => 'u-1', 'name' => 'CI', 'context' => 'admin' ], $this->sink->events[0]->metadata() );
 		self::assertStringNotContainsString( 'abcd efgh', (string) json_encode( $this->sink->payloads() ) );
 	}
+
+	public function test_logs_throttled_rest_authentication_failures(): void {
+		$store = [];
+		$this->stubTransients( $store );
+		$uri_backup             = $_SERVER['REQUEST_URI'] ?? null;
+		$_SERVER['REQUEST_URI'] = '/wp-json/wc/v3/orders?consumer_secret=secret123';
+
+		try {
+			$err = new WP_Error( 'incorrect_password', 'Invalid app password Bearer super-secret-bearer-token-12345' );
+			self::assertTrue( $this->fire( 'rest_authentication_errors', true ) );
+			self::assertNull( $this->fire( 'rest_authentication_errors', null ) );
+			self::assertSame( $err, $this->fire( 'rest_authentication_errors', $err ) );
+			self::assertSame( $err, $this->fire( 'rest_authentication_errors', $err ) );
+
+			self::assertSame( [ 'rest_auth_failed' ], $this->sink->actions() );
+			$event = $this->last();
+			self::assertSame( 'warning', $event['severity'] );
+			self::assertSame( 'incorrect_password', $event['metadata']['reason'] );
+			self::assertSame( '/wp-json/wc/v3/orders', $event['metadata']['route'] );
+			self::assertStringNotContainsString( 'secret123', (string) json_encode( $event ) );
+			self::assertStringNotContainsString( 'super-secret-bearer-token-12345', (string) json_encode( $event ) );
+		} finally {
+			if ( null === $uri_backup ) {
+				unset( $_SERVER['REQUEST_URI'] );
+			} else {
+				$_SERVER['REQUEST_URI'] = $uri_backup;
+			}
+		}
+	}
+
+	public function test_logs_xmlrpc_calls_with_per_ip_throttling(): void {
+		$store = [];
+		$this->stubTransients( $store );
+
+		$this->fire( 'xmlrpc_call', 'wp.getUsersBlogs' );
+		$this->fire( 'xmlrpc_call', 'wp.getUsersBlogs' );
+		self::assertSame( [ 'xmlrpc_called' ], $this->sink->actions() );
+
+		foreach ( $store as $key => $record ) {
+			$store[ $key ]['start'] = $record['start'] - AuthListener::FAILED_LOGIN_WINDOW - 1;
+		}
+
+		$this->fire( 'xmlrpc_call', 'wp.getUsersBlogs' );
+		self::assertCount( 2, $this->sink->events );
+		self::assertSame( 'wp.getUsersBlogs', $this->last()['metadata']['method'] );
+		self::assertSame( 1, $this->last()['metadata']['repeated_attempts'] );
+	}
 }

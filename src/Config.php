@@ -45,6 +45,16 @@ final class Config {
 	public const DEFAULT_TIMEOUT = 3;
 
 	/**
+	 * Default cooldown in seconds between emergency direct HTTP fatal reports.
+	 */
+	public const DEFAULT_EMERGENCY_FATAL_COOLDOWN = 60;
+
+	/**
+	 * Default memory peak warning threshold (% of memory_limit; 0 disables).
+	 */
+	public const DEFAULT_MEMORY_WARN_PERCENT = 80;
+
+	/**
 	 * Logged-in users with this capability are not measured by the Web Vitals
 	 * collector (administrators skew real-user data; customers are kept).
 	 */
@@ -79,6 +89,11 @@ final class Config {
 		'http_failures_enabled'     => 'NETIVO_ACTION_LOGGER_HTTP_FAILURES_ENABLED',
 		'slow_request_ms'           => 'NETIVO_ACTION_LOGGER_SLOW_REQUEST_MS',
 		'slow_request_sample_rate'  => 'NETIVO_ACTION_LOGGER_SLOW_REQUEST_SAMPLE_RATE',
+		'emergency_fatal_cooldown'  => 'NETIVO_ACTION_LOGGER_EMERGENCY_FATAL_COOLDOWN',
+		'capture_runtime_errors'    => 'NETIVO_ACTION_LOGGER_CAPTURE_RUNTIME_ERRORS',
+		'capture_db_errors'         => 'NETIVO_ACTION_LOGGER_CAPTURE_DB_ERRORS',
+		'capture_endpoint_errors'   => 'NETIVO_ACTION_LOGGER_CAPTURE_ENDPOINT_ERRORS',
+		'memory_warn_percent'       => 'NETIVO_ACTION_LOGGER_MEMORY_WARN_PERCENT',
 	];
 
 	/**
@@ -107,6 +122,11 @@ final class Config {
 	 * @param bool       $http_failures_enabled     Whether outbound `http_api_debug` failure tracking is enabled.
 	 * @param int        $slow_request_ms           Slow request threshold in ms (0 = disabled).
 	 * @param float      $slow_request_sample_rate  Slow request sampling rate (0-1).
+	 * @param int        $emergency_fatal_cooldown  Cooldown in seconds between emergency HTTP fatal reports (0 = disabled).
+	 * @param bool       $capture_runtime_errors    Whether non-fatal runtime PHP errors are captured via set_error_handler().
+	 * @param bool       $capture_db_errors         Whether `$wpdb` / `$EZSQL_ERROR` SQL errors are captured on shutdown.
+	 * @param bool       $capture_endpoint_errors   Whether REST API (`>= 500`, `401`, `403`, `429`) and AJAX failures are captured.
+	 * @param int        $memory_warn_percent       Peak memory warning threshold percentage (0 = disabled; positive clamped to 50-99).
 	 */
 	public function __construct(
 		private readonly string $api_url,
@@ -122,8 +142,24 @@ final class Config {
 		private readonly bool $mail_tracking = true,
 		private readonly bool $http_failures_enabled = false,
 		private readonly int $slow_request_ms = 0,
-		private readonly float $slow_request_sample_rate = 1.0
+		private readonly float $slow_request_sample_rate = 1.0,
+		private readonly int $emergency_fatal_cooldown = self::DEFAULT_EMERGENCY_FATAL_COOLDOWN,
+		private readonly bool $capture_runtime_errors = true,
+		private readonly bool $capture_db_errors = true,
+		private readonly bool $capture_endpoint_errors = true,
+		private readonly int $memory_warn_percent = self::DEFAULT_MEMORY_WARN_PERCENT
 	) {
+	}
+
+	/**
+	 * Resolves the configuration from `NETIVO_ACTION_LOGGER_*` constants and
+	 * defaults only, without calling WordPress hooks or reading theme/DB options.
+	 * Safe during early bootstrap before the theme loads.
+	 *
+	 * @return self
+	 */
+	public static function from_constants_only(): self {
+		return self::from_array( array_merge( self::defaults(), self::from_constants() ) );
 	}
 
 	/**
@@ -186,8 +222,51 @@ final class Config {
 			self::to_bool( $values['mail_tracking'] ?? true ),
 			self::to_bool( $values['http_failures_enabled'] ?? false ),
 			max( 0, is_numeric( $values['slow_request_ms'] ?? null ) ? (int) $values['slow_request_ms'] : 0 ),
-			self::to_rate( $values['slow_request_sample_rate'] ?? 1.0 ) ?? 1.0
+			self::to_rate( $values['slow_request_sample_rate'] ?? 1.0 ) ?? 1.0,
+			self::to_cooldown( $values['emergency_fatal_cooldown'] ?? self::DEFAULT_EMERGENCY_FATAL_COOLDOWN ),
+			self::to_bool( $values['capture_runtime_errors'] ?? true ),
+			self::to_bool( $values['capture_db_errors'] ?? true ),
+			self::to_bool( $values['capture_endpoint_errors'] ?? true ),
+			self::to_memory_warn_percent( $values['memory_warn_percent'] ?? self::DEFAULT_MEMORY_WARN_PERCENT )
 		);
+	}
+
+	/**
+	 * Normalizes the peak memory warning threshold percentage; 0 disables it, positive values clamp to 50-99.
+	 *
+	 * @param mixed $value Raw value.
+	 *
+	 * @return int
+	 */
+	private static function to_memory_warn_percent( mixed $value ): int {
+		if ( ! is_numeric( $value ) ) {
+			return self::DEFAULT_MEMORY_WARN_PERCENT;
+		}
+		$percent = (int) $value;
+		if ( $percent <= 0 ) {
+			return 0;
+		}
+
+		return max( 50, min( 99, $percent ) );
+	}
+
+	/**
+	 * Normalizes the emergency fatal cooldown in seconds; 0 disables it, positive values clamp to 10-3600s.
+	 *
+	 * @param mixed $value Raw value.
+	 *
+	 * @return int
+	 */
+	private static function to_cooldown( mixed $value ): int {
+		if ( ! is_numeric( $value ) ) {
+			return self::DEFAULT_EMERGENCY_FATAL_COOLDOWN;
+		}
+		$seconds = (int) $value;
+		if ( $seconds <= 0 ) {
+			return 0;
+		}
+
+		return max( 10, min( 3600, $seconds ) );
 	}
 
 	/**
@@ -242,6 +321,11 @@ final class Config {
 			'http_failures_enabled'     => false,
 			'slow_request_ms'           => 0,
 			'slow_request_sample_rate'  => 1.0,
+			'emergency_fatal_cooldown'  => self::DEFAULT_EMERGENCY_FATAL_COOLDOWN,
+			'capture_runtime_errors'    => true,
+			'capture_db_errors'         => true,
+			'capture_endpoint_errors'   => true,
+			'memory_warn_percent'       => self::DEFAULT_MEMORY_WARN_PERCENT,
 		];
 	}
 
@@ -555,6 +639,52 @@ final class Config {
 	 */
 	public function slow_request_sample_rate(): float {
 		return $this->slow_request_sample_rate;
+	}
+
+	/**
+	 * Minimum seconds between direct emergency HTTP fatal reports (0 = disabled).
+	 *
+	 * @return int
+	 */
+	public function emergency_fatal_cooldown(): int {
+		return $this->emergency_fatal_cooldown;
+	}
+
+	/**
+	 * Whether non-fatal PHP runtime errors are captured via `set_error_handler()`
+	 * regardless of `error_reporting()`.
+	 *
+	 * @return bool
+	 */
+	public function capture_runtime_errors(): bool {
+		return $this->capture_runtime_errors;
+	}
+
+	/**
+	 * Whether `$wpdb` / `$EZSQL_ERROR` database errors are captured on shutdown.
+	 *
+	 * @return bool
+	 */
+	public function capture_db_errors(): bool {
+		return $this->capture_db_errors;
+	}
+
+	/**
+	 * Whether REST API (`>= 500`, `401`, `403`, `429`) and AJAX failures are captured.
+	 *
+	 * @return bool
+	 */
+	public function capture_endpoint_errors(): bool {
+		return $this->capture_endpoint_errors;
+	}
+
+	/**
+	 * Peak memory warning threshold percentage (0 = disabled; positive values 50-99).
+	 *
+	 * @return int
+	 */
+	public function memory_warn_percent(): int {
+		return $this->memory_warn_percent;
 	}
 
 	/**
