@@ -54,6 +54,21 @@ final class RuntimeInterceptor {
 	public const MAX_NON_FATAL_PER_REQUEST = 50;
 
 	/**
+	 * Cooldown window in seconds for high-volume low-severity runtime errors (`deprecated`, `notice`) per unique error key.
+	 */
+	public const LOW_SEVERITY_COOLDOWN_SECONDS = 300;
+
+	/**
+	 * Low-severity runtime error levels throttled across requests via transients.
+	 */
+	private const THROTTLED_LEVELS = [ 'deprecated', 'notice' ];
+
+	/**
+	 * Transient prefix used to rate-limit repeated `deprecated` and `notice` errors across requests.
+	 */
+	private const THROTTLE_TRANSIENT_PREFIX = 'nt_al_rt_cd_';
+
+	/**
 	 * Previously registered exception handler, if any, called after ours.
 	 *
 	 * @var callable|null
@@ -452,7 +467,11 @@ final class RuntimeInterceptor {
 		$entries                = $this->non_fatal_buffer;
 		$this->non_fatal_buffer = [];
 
-		foreach ( $entries as $entry ) {
+		foreach ( $entries as $key => $entry ) {
+			if ( in_array( $entry['level'], self::THROTTLED_LEVELS, true ) && $this->is_throttled( (string) $key ) ) {
+				continue;
+			}
+
 			try {
 				$this->dispatch_payload(
 					ErrorPayload::create(
@@ -471,6 +490,31 @@ final class RuntimeInterceptor {
 				unset( $e );
 			}
 		}
+	}
+
+	/**
+	 * Checks and sets the cross-request cooldown transient for low-severity runtime errors.
+	 *
+	 * @param string $key Per-error MD5 deduplication key.
+	 *
+	 * @return bool True when the error was already reported within the cooldown window.
+	 */
+	private function is_throttled( string $key ): bool {
+		if ( ! function_exists( 'get_transient' ) || ! function_exists( 'set_transient' ) ) {
+			return false;
+		}
+
+		try {
+			$transient_key = self::THROTTLE_TRANSIENT_PREFIX . $key;
+			if ( false !== get_transient( $transient_key ) ) {
+				return true;
+			}
+			set_transient( $transient_key, 1, self::LOW_SEVERITY_COOLDOWN_SECONDS );
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+
+		return false;
 	}
 
 	/**

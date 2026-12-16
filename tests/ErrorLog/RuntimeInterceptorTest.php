@@ -531,6 +531,35 @@ final class RuntimeInterceptorTest extends TestCase {
 		}
 	}
 
+	public function test_throttles_repeated_deprecated_and_notice_errors_across_requests(): void {
+		$transients = [];
+		Functions\when( 'get_transient' )->alias(
+			static function ( string $key ) use ( &$transients ) {
+				return $transients[ $key ] ?? false;
+			}
+		);
+		Functions\when( 'set_transient' )->alias(
+			static function ( string $key, mixed $value ) use ( &$transients ): bool {
+				$transients[ $key ] = $value;
+				return true;
+			}
+		);
+
+		$sink = Mockery::mock( ErrorSink::class );
+		$sink->shouldReceive( 'dispatch' )->times( 3 );
+
+		$interceptor = new RuntimeInterceptor( $sink );
+		// First request: deprecated + warning both dispatch.
+		$interceptor->handle_error( E_DEPRECATED, 'Dynamic property', '/app/a.php', 10 );
+		$interceptor->handle_error( E_WARNING, 'Division by zero', '/app/b.php', 20 );
+		$interceptor->flush_non_fatal_errors();
+
+		// Second request: same deprecated is suppressed by cooldown; warning still dispatches.
+		$interceptor->handle_error( E_DEPRECATED, 'Dynamic property', '/app/a.php', 10 );
+		$interceptor->handle_error( E_WARNING, 'Division by zero', '/app/b.php', 20 );
+		$interceptor->flush_non_fatal_errors();
+	}
+
 	private static function authenticate( mixed $user, string $login, string $password ): never {
 		throw new RuntimeException( 'denied ' . strlen( $login . $password ) . ( null === $user ? '' : 'u' ) );
 	}
