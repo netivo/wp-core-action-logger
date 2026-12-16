@@ -261,6 +261,25 @@ final class ConfigTest extends TestCase {
 		self::assertSame( 85, Config::from_array( [ 'memory_warn_percent' => '85' ] )->memory_warn_percent() );
 	}
 
+	public function test_memory_profiler_config_keys_and_endpoints(): void {
+		$defaults = Config::from_array( [ 'api_url' => 'https://logger.example' ] );
+		self::assertNull( $defaults->memory_profiler_mode() );
+		self::assertNull( $defaults->memory_profiler_threshold_percent() );
+		self::assertSame( 'https://logger.example/api/v1/ingest/memory-profiles', $defaults->memory_profiles_endpoint() );
+		self::assertSame( 'https://logger.example/api/v1/ingest/memory-profiler-config', $defaults->memory_profiler_config_endpoint() );
+
+		$custom = Config::from_array(
+			[
+				'memory_profiler_mode'              => 'ON_PRESSURE',
+				'memory_profiler_threshold_percent' => 15,
+			]
+		);
+		self::assertSame( 'on_pressure', $custom->memory_profiler_mode() );
+		self::assertSame( 40, $custom->memory_profiler_threshold_percent() );
+		self::assertNull( Config::from_array( [ 'memory_profiler_mode' => 'invalid' ] )->memory_profiler_mode() );
+		self::assertSame( 99, Config::from_array( [ 'memory_profiler_threshold_percent' => 150 ] )->memory_profiler_threshold_percent() );
+	}
+
 	private function register_theme( array $configuration ): void {
 		$theme = new class( $configuration ) extends Theme {
 			/**

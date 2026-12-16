@@ -28,6 +28,8 @@ use Netivo\Module\ActionLogger\Listeners\SettingsListener;
 use Netivo\Module\ActionLogger\Listeners\SystemListener;
 use Netivo\Module\ActionLogger\Listeners\UserListener;
 use Netivo\Module\ActionLogger\Listeners\WooCommerceListener;
+use Netivo\Module\ActionLogger\Performance\MemoryProfiler;
+use Netivo\Module\ActionLogger\Performance\MemoryProfilerRemoteConfig;
 use Netivo\Module\ActionLogger\Performance\ResourcePressureMonitor;
 use Netivo\Module\ActionLogger\Performance\SlowRequestMonitor;
 use Netivo\Module\ActionLogger\Security\FileIntegrityMonitor;
@@ -179,6 +181,20 @@ class Module {
 	private ?EmergencyFatalReporter $emergency_reporter = null;
 
 	/**
+	 * Cached remote memory profiler settings from the dashboard, refreshed by WP-Cron.
+	 *
+	 * @var MemoryProfilerRemoteConfig|null
+	 */
+	private ?MemoryProfilerRemoteConfig $memory_profiler_remote = null;
+
+	/**
+	 * Opt-in memory breakdown profiler.
+	 *
+	 * @var MemoryProfiler|null
+	 */
+	private ?MemoryProfiler $memory_profiler = null;
+
+	/**
 	 * Module constructor.
 	 *
 	 * @param Config|null $config Configuration to use instead of resolving it (mainly for tests).
@@ -186,6 +202,7 @@ class Module {
 	public function __construct( ?Config $config = null ) {
 		$this->config = $config;
 		$this->register_early_fatal_handler();
+		$this->register_early_memory_profiler();
 
 		if ( did_action( 'after_setup_theme' ) ) {
 			$this->boot();
@@ -209,6 +226,20 @@ class Module {
 
 			$this->emergency_reporter = new EmergencyFatalReporter( $early_config );
 			$this->emergency_reporter->register_early();
+		} catch ( Throwable $e ) {
+			unset( $e );
+		}
+	}
+
+	/**
+	 * Attaches early memory lifecycle observers when remote/local profiling is enabled.
+	 *
+	 * @return void
+	 */
+	protected function register_early_memory_profiler(): void {
+		try {
+			$this->memory_profiler = new MemoryProfiler();
+			$this->memory_profiler->register_early( $this->config );
 		} catch ( Throwable $e ) {
 			unset( $e );
 		}
@@ -254,6 +285,8 @@ class Module {
 			$this->vitals_remote->register();
 			$this->collection_remote = new CollectionRemoteConfig( $this->client );
 			$this->collection_remote->register();
+			$this->memory_profiler_remote = new MemoryProfilerRemoteConfig( $this->client );
+			$this->memory_profiler_remote->register();
 
 			add_action( 'init', [ self::class, 'load_translations' ], 1 );
 
@@ -265,6 +298,7 @@ class Module {
 				$this->error_worker->unschedule();
 				$this->error_collector->unschedule();
 				$this->collection_remote->unschedule();
+				$this->memory_profiler_remote->unschedule();
 				wp_clear_scheduled_hook( FileIntegrityMonitor::HOOK );
 				$this->boot_vitals( $config );
 				$this->boot_admin();
@@ -276,6 +310,7 @@ class Module {
 			$this->error_worker->schedule();
 			$this->error_collector->schedule();
 			$this->collection_remote->schedule();
+			$this->memory_profiler_remote->schedule();
 
 			$this->event_filter     = new EventFilter( $config, $this->collection_remote );
 			$this->dispatcher       = new Dispatcher( $config, $this->queue, $this->client, $this->status );
@@ -322,6 +357,8 @@ class Module {
 
 			$this->boot_vitals( $config );
 			( new SlowRequestMonitor( $config, $this->client, $this->vitals_collector ) )->register();
+			$this->memory_profiler ??= new MemoryProfiler();
+			$this->memory_profiler->attach( $config, $this->client, $this->memory_profiler_remote, $this->vitals_collector );
 			$this->boot_admin();
 		} catch ( Throwable $e ) {
 			// The host site must never break because of audit logging.

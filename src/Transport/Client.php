@@ -9,6 +9,7 @@ namespace Netivo\Module\ActionLogger\Transport;
 
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Module;
+use Netivo\Module\ActionLogger\Performance\MemoryProfilerRemoteConfig;
 use Throwable;
 use WP_Error;
 
@@ -97,6 +98,20 @@ class Client {
 	}
 
 	/**
+	 * Sends memory profile breakdown snapshots to the API.
+	 *
+	 * @param array<int, array<string, mixed>> $profiles Memory profile snapshot rows.
+	 *
+	 * @return DeliveryResult
+	 */
+	public function send_memory_profiles( array $profiles ): DeliveryResult {
+		return $this->post_json(
+			$this->config->memory_profiles_endpoint(),
+			[ 'profiles' => array_values( $profiles ) ]
+		);
+	}
+
+	/**
 	 * Sends audit events and sorts their keys by outcome. When the API rejects a
 	 * batch, it is bisected so that only the events it actually refuses are given up.
 	 *
@@ -127,6 +142,16 @@ class Client {
 	 */
 	public function fetch_collection_config(): array {
 		return $this->get_json( $this->config->collection_config_endpoint() );
+	}
+
+	/**
+	 * Fetches the site's memory profiler settings with a blocking GET.
+	 * Only called from WP-Cron, never while rendering a page.
+	 *
+	 * @return array{status: int, body: array<mixed>|null, error: string}
+	 */
+	public function fetch_memory_profiler_config(): array {
+		return $this->get_json( $this->config->memory_profiler_config_endpoint() );
 	}
 
 	/**
@@ -239,6 +264,10 @@ class Client {
 				$version = wp_remote_retrieve_header( $response, 'x-netivo-collection-config-version' );
 				if ( is_string( $version ) && '' !== trim( $version ) ) {
 					do_action( CollectionRemoteConfig::VERSION_SIGNAL_HOOK, trim( $version ) );
+				}
+				$memory_version = wp_remote_retrieve_header( $response, 'x-netivo-memory-config-version' );
+				if ( is_string( $memory_version ) && '' !== trim( $memory_version ) ) {
+					do_action( MemoryProfilerRemoteConfig::VERSION_SIGNAL_HOOK, trim( $memory_version ) );
 				}
 			} catch ( Throwable $e ) {
 				unset( $e );

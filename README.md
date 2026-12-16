@@ -80,6 +80,8 @@ return [
 | `capture_db_errors` | `NETIVO_ACTION_LOGGER_CAPTURE_DB_ERRORS` | `true` | Capture `$wpdb->last_error` and `$GLOBALS['EZSQL_ERROR']` database failures on `shutdown` |
 | `capture_endpoint_errors` | `NETIVO_ACTION_LOGGER_CAPTURE_ENDPOINT_ERRORS` | `true` | Capture WordPress REST API (`>= 500`, `401`, `403`, `429`; `404` excluded by default) and `admin-ajax.php` failures |
 | `memory_warn_percent` | `NETIVO_ACTION_LOGGER_MEMORY_WARN_PERCENT` | `80` | Peak memory warning threshold in % (`0` disables, `50`–`99`; `>= 92%` escalates to `error`) |
+| `memory_profiler_mode` | `NETIVO_ACTION_LOGGER_MEMORY_PROFILER_MODE` | *(remote)* | Override remote memory profiler mode (`off`, `on_pressure`, `debug_window`) |
+| `memory_profiler_threshold_percent` | `NETIVO_ACTION_LOGGER_MEMORY_PROFILER_THRESHOLD_PERCENT` | *(remote)* | Override `on_pressure` memory profiler threshold (`40`–`99`, default `70`) |
 | `wc_stock_changes` | `NETIVO_ACTION_LOGGER_WC_STOCK_CHANGES` | *(remote)* | Override WooCommerce product stock change tracking (`all`, `manual_only`, `off`) |
 | `wc_order_status_changes` | `NETIVO_ACTION_LOGGER_WC_ORDER_STATUS_CHANGES` | *(remote)* | Override WooCommerce order status transition tracking (`all`, `manual_only`, `off`) |
 | `excluded_roles` | `NETIVO_ACTION_LOGGER_EXCLUDED_ROLES` | *(remote)* | Comma-separated role slugs or array excluded from routine auth/user logging (`none` clears remote rules) |

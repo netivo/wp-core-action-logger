@@ -56,6 +56,16 @@ final class Config {
 	public const DEFAULT_MEMORY_WARN_PERCENT = 80;
 
 	/**
+	 * Default memory peak threshold percentage for the on-pressure memory profiler (40-99).
+	 */
+	public const DEFAULT_MEMORY_PROFILER_THRESHOLD_PERCENT = 70;
+
+	/**
+	 * Valid remote or local operating modes for the memory profiler.
+	 */
+	public const MEMORY_PROFILER_MODES = [ 'off', 'on_pressure', 'debug_window' ];
+
+	/**
 	 * Valid WooCommerce collection modes for automatic activity filtering.
 	 */
 	public const WC_COLLECTION_MODES = [ 'all', 'manual_only', 'off' ];
@@ -109,8 +119,10 @@ final class Config {
 		'wc_order_status_changes'   => 'NETIVO_ACTION_LOGGER_WC_ORDER_STATUS_CHANGES',
 		'excluded_roles'            => 'NETIVO_ACTION_LOGGER_EXCLUDED_ROLES',
 		'excluded_contexts'         => 'NETIVO_ACTION_LOGGER_EXCLUDED_CONTEXTS',
-		'disabled_categories'       => 'NETIVO_ACTION_LOGGER_DISABLED_CATEGORIES',
-		'disabled_actions'          => 'NETIVO_ACTION_LOGGER_DISABLED_ACTIONS',
+		'disabled_categories'               => 'NETIVO_ACTION_LOGGER_DISABLED_CATEGORIES',
+		'disabled_actions'                  => 'NETIVO_ACTION_LOGGER_DISABLED_ACTIONS',
+		'memory_profiler_mode'              => 'NETIVO_ACTION_LOGGER_MEMORY_PROFILER_MODE',
+		'memory_profiler_threshold_percent' => 'NETIVO_ACTION_LOGGER_MEMORY_PROFILER_THRESHOLD_PERCENT',
 	];
 
 	/**
@@ -148,8 +160,10 @@ final class Config {
 	 * @param string|null   $wc_order_status_changes   Local override for WooCommerce order status tracking (`all`, `manual_only`, `off`, or null for remote).
 	 * @param string[]|null $excluded_roles            Local override of excluded user roles (null defers to remote).
 	 * @param string[]|null $excluded_contexts         Local override of excluded request contexts (null defers to remote).
-	 * @param string[]|null $disabled_categories       Local override of disabled categories (null defers to remote).
-	 * @param string[]|null $disabled_actions          Local override of disabled action slugs (null defers to remote).
+	 * @param string[]|null $disabled_categories               Local override of disabled categories (null defers to remote).
+	 * @param string[]|null $disabled_actions                  Local override of disabled action slugs (null defers to remote).
+	 * @param string|null   $memory_profiler_mode              Local override for memory profiler mode (`off`, `on_pressure`, `debug_window`, or null for remote).
+	 * @param int|null      $memory_profiler_threshold_percent Local override for memory profiler pressure threshold (40-99, or null for remote).
 	 */
 	public function __construct(
 		private readonly string $api_url,
@@ -176,7 +190,9 @@ final class Config {
 		private readonly ?array $excluded_roles = null,
 		private readonly ?array $excluded_contexts = null,
 		private readonly ?array $disabled_categories = null,
-		private readonly ?array $disabled_actions = null
+		private readonly ?array $disabled_actions = null,
+		private readonly ?string $memory_profiler_mode = null,
+		private readonly ?int $memory_profiler_threshold_percent = null
 	) {
 	}
 
@@ -262,8 +278,41 @@ final class Config {
 			self::to_slug_list( $values['excluded_roles'] ?? null, true ),
 			self::to_slug_list( $values['excluded_contexts'] ?? null, true, self::EXCLUDABLE_CONTEXTS ),
 			self::to_slug_list( $values['disabled_categories'] ?? null, true, EventPayload::CATEGORIES ),
-			self::to_slug_list( $values['disabled_actions'] ?? null, false )
+			self::to_slug_list( $values['disabled_actions'] ?? null, false ),
+			self::to_memory_profiler_mode( $values['memory_profiler_mode'] ?? null ),
+			self::to_memory_profiler_threshold_percent( $values['memory_profiler_threshold_percent'] ?? null )
 		);
+	}
+
+	/**
+	 * Normalizes the memory profiler mode, or returns null to defer to remote settings.
+	 *
+	 * @param mixed $value Raw value.
+	 *
+	 * @return string|null
+	 */
+	private static function to_memory_profiler_mode( mixed $value ): ?string {
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+		$normalized = strtolower( trim( $value ) );
+
+		return in_array( $normalized, self::MEMORY_PROFILER_MODES, true ) ? $normalized : null;
+	}
+
+	/**
+	 * Normalizes the memory profiler threshold percentage (40-99), or returns null to defer to remote settings.
+	 *
+	 * @param mixed $value Raw value.
+	 *
+	 * @return int|null
+	 */
+	private static function to_memory_profiler_threshold_percent( mixed $value ): ?int {
+		if ( ! is_numeric( $value ) ) {
+			return null;
+		}
+
+		return max( 40, min( 99, (int) $value ) );
 	}
 
 	/**
@@ -422,8 +471,10 @@ final class Config {
 			'wc_order_status_changes'   => null,
 			'excluded_roles'            => null,
 			'excluded_contexts'         => null,
-			'disabled_categories'       => null,
-			'disabled_actions'          => null,
+			'disabled_categories'               => null,
+			'disabled_actions'                  => null,
+			'memory_profiler_mode'              => null,
+			'memory_profiler_threshold_percent' => null,
 		];
 	}
 
@@ -650,6 +701,24 @@ final class Config {
 	}
 
 	/**
+	 * Full URL of the memory profile snapshot ingestion endpoint.
+	 *
+	 * @return string
+	 */
+	public function memory_profiles_endpoint(): string {
+		return $this->endpoint() . '/memory-profiles';
+	}
+
+	/**
+	 * Full URL of the endpoint returning the site's memory profiler mode and threshold.
+	 *
+	 * @return string
+	 */
+	public function memory_profiler_config_endpoint(): string {
+		return $this->endpoint() . '/memory-profiler-config';
+	}
+
+	/**
 	 * Full URL of the public Web Vitals beacon endpoint browsers post to.
 	 *
 	 * @return string
@@ -846,6 +915,24 @@ final class Config {
 	 */
 	public function disabled_actions(): ?array {
 		return $this->disabled_actions;
+	}
+
+	/**
+	 * Local override for memory profiler operating mode (`off`, `on_pressure`, `debug_window`), or null to defer to remote settings.
+	 *
+	 * @return string|null
+	 */
+	public function memory_profiler_mode(): ?string {
+		return $this->memory_profiler_mode;
+	}
+
+	/**
+	 * Local override for memory profiler pressure threshold percentage (40-99), or null to defer to remote settings.
+	 *
+	 * @return int|null
+	 */
+	public function memory_profiler_threshold_percent(): ?int {
+		return $this->memory_profiler_threshold_percent;
 	}
 
 	/**
