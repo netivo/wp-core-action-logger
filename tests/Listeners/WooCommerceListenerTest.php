@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Netivo\Module\ActionLogger\Tests\Listeners;
 
 use Brain\Monkey\Functions;
+use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Listeners\WooCommerceListener;
 use WC_Coupon;
 use WC_Order;
@@ -262,5 +263,73 @@ final class WooCommerceListenerTest extends ListenerTestCase {
 		self::assertSame( 'yes', $event['changes']['woocommerce_p24_settings.enabled']['new'] );
 		self::assertSame( '[REDACTED]', $event['changes']['woocommerce_p24_settings.api_key']['new'] );
 		self::assertStringNotContainsString( 'new-secret', (string) json_encode( $event ) );
+	}
+
+	public function test_wc_stock_changes_manual_only_skips_order_stock_adjustments_even_for_logged_in_admin(): void {
+		$this->listenWithConfig( WooCommerceListener::class, [ 'wc_stock_changes' => 'manual_only' ] );
+		Functions\when( 'current_user_can' )->justReturn( true );
+
+		$stock_only = self::product( [ 'stock_quantity' => 11, 'stock_status' => 'instock' ] );
+		$order      = self::order();
+
+		$this->fire( 'woocommerce_can_reduce_order_stock', true, $order );
+		$this->fire( 'woocommerce_before_product_object_save', $stock_only );
+		$this->fire( 'woocommerce_update_product', 1024, $stock_only );
+		$this->fire( 'woocommerce_reduce_order_stock', $order );
+
+		self::assertSame( [], $this->sink->events );
+
+		// Non-stock edits (e.g. price) during an order/background update strip stock fields but still log price.
+		$mixed = self::product( [ 'regular_price' => '150.00', 'stock_quantity' => 10 ] );
+		$this->fire( 'woocommerce_can_reduce_order_stock', true, $order );
+		$this->fire( 'woocommerce_before_product_object_save', $mixed );
+		$this->fire( 'woocommerce_update_product', 1024, $mixed );
+		$this->fire( 'woocommerce_reduce_order_stock', $order );
+
+		self::assertCount( 1, $this->sink->events );
+		self::assertSame( [ 'regular_price' => [ 'old' => '199.00', 'new' => '150.00' ] ], $this->last()['changes'] );
+
+		// Manual wp-admin edit (outside order stock loop) still logs stock changes.
+		$manual = self::product( [ 'stock_quantity' => 50 ] );
+		$this->fire( 'woocommerce_before_product_object_save', $manual );
+		$this->fire( 'woocommerce_update_product', 1024, $manual );
+
+		self::assertCount( 2, $this->sink->events );
+		self::assertSame( [ 'stock_quantity' => [ 'old' => 12, 'new' => 50 ] ], $this->last()['changes'] );
+	}
+
+	public function test_wc_stock_changes_manual_only_skips_front_or_cron_and_off_skips_all(): void {
+		$this->listenWithConfig( WooCommerceListener::class, [ 'wc_stock_changes' => 'manual_only' ] );
+		Functions\when( 'is_admin' )->justReturn( false );
+		Functions\when( 'current_user_can' )->justReturn( true );
+
+		$front_stock = self::product( [ 'stock_quantity' => 8 ] );
+		$this->fire( 'woocommerce_before_product_object_save', $front_stock );
+		$this->fire( 'woocommerce_update_product', 1024, $front_stock );
+		self::assertSame( [], $this->sink->events );
+
+		$this->listenWithConfig( WooCommerceListener::class, [ 'wc_stock_changes' => 'off' ] );
+		Functions\when( 'is_admin' )->justReturn( true );
+		$admin_stock = self::product( [ 'stock_quantity' => 42 ] );
+		$this->fire( 'woocommerce_before_product_object_save', $admin_stock );
+		$this->fire( 'woocommerce_update_product', 1024, $admin_stock );
+		self::assertSame( [], $this->sink->events );
+	}
+
+	public function test_wc_order_status_changes_modes(): void {
+		$this->listenWithConfig( WooCommerceListener::class, [ 'wc_order_status_changes' => 'manual_only' ] );
+		Functions\when( 'is_admin' )->justReturn( false );
+		Functions\when( 'current_user_can' )->justReturn( true );
+
+		$this->fire( 'woocommerce_order_status_changed', 501, 'pending', 'processing', self::order() );
+		self::assertSame( [], $this->sink->events );
+
+		Functions\when( 'is_admin' )->justReturn( true );
+		$this->fire( 'woocommerce_order_status_changed', 501, 'processing', 'completed', self::order() );
+		self::assertSame( [ 'order_status_changed' ], $this->sink->actions() );
+
+		$this->listenWithConfig( WooCommerceListener::class, [ 'wc_order_status_changes' => 'off' ] );
+		$this->fire( 'woocommerce_order_status_changed', 501, 'completed', 'cancelled', self::order() );
+		self::assertCount( 1, $this->sink->events );
 	}
 }

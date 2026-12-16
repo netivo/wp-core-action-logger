@@ -9,10 +9,12 @@ namespace Netivo\Module\ActionLogger\Admin\Page;
 
 use Netivo\Core\Admin\Page;
 use Netivo\Module\ActionLogger\Config;
+use Netivo\Module\ActionLogger\Listeners\EventFilter;
 use Netivo\Module\ActionLogger\Module;
 use Netivo\Module\ActionLogger\Payload\Actor;
 use Netivo\Module\ActionLogger\Payload\EventPayload;
 use Netivo\Module\ActionLogger\Transport\Client;
+use Netivo\Module\ActionLogger\Transport\CollectionRemoteConfig;
 use Netivo\Module\ActionLogger\Transport\Queue;
 use Netivo\Module\ActionLogger\Transport\QueueWorker;
 use Netivo\Module\ActionLogger\Transport\Status as DeliveryStatus;
@@ -51,8 +53,9 @@ class Status extends Page {
 	 * @param Queue          $queue  Local fallback queue.
 	 * @param DeliveryStatus $status Delivery status store.
 	 * @param Client         $client Ingestion API client.
-	 * @param QueueWorker    $worker Queue worker.
-	 * @param VitalsRemoteConfig|null $vitals Cached Web Vitals settings, when available.
+	 * @param QueueWorker                 $worker     Queue worker.
+	 * @param VitalsRemoteConfig|null     $vitals     Cached Web Vitals settings, when available.
+	 * @param CollectionRemoteConfig|null $collection Cached collection granularity settings, when available.
 	 */
 	public function __construct(
 		string $path,
@@ -61,7 +64,8 @@ class Status extends Page {
 		private readonly DeliveryStatus $status,
 		private readonly Client $client,
 		private readonly QueueWorker $worker,
-		private readonly ?VitalsRemoteConfig $vitals = null
+		private readonly ?VitalsRemoteConfig $vitals = null,
+		private readonly ?CollectionRemoteConfig $collection = null
 	) {
 		$this->configure();
 		parent::__construct( $path, [] );
@@ -183,9 +187,34 @@ class Status extends Page {
 			'evicted_critical' => (int) ( $status['evicted_critical_total'] ?? 0 ),
 			'next_run'        => wp_next_scheduled( QueueWorker::HOOK ),
 			'version'         => Module::VERSION,
-			'notice'          => is_array( $notice ) ? $notice : null,
-			'can_send'        => $this->config->is_active(),
-			'vitals'          => $this->vitals_report(),
+			'notice'           => is_array( $notice ) ? $notice : null,
+			'can_send'         => $this->config->is_active(),
+			'vitals'           => $this->vitals_report(),
+			'collection'       => $this->collection_report(),
+		];
+	}
+
+	/**
+	 * Effective collection granularity settings for the view (read-only).
+	 *
+	 * @return array{wc_stock_changes: string, wc_order_status_changes: string, excluded_roles: string[], excluded_contexts: string[], disabled_categories: string[], disabled_actions: string[], fetched_at: int, last_error: string}|null
+	 */
+	private function collection_report(): ?array {
+		if ( null === $this->collection ) {
+			return null;
+		}
+		$stored    = $this->collection->stored();
+		$effective = ( new EventFilter( $this->config, $this->collection ) )->effective();
+
+		return [
+			'wc_stock_changes'        => $effective['wc_stock_changes'],
+			'wc_order_status_changes' => $effective['wc_order_status_changes'],
+			'excluded_roles'          => $effective['excluded_roles'],
+			'excluded_contexts'       => $effective['excluded_contexts'],
+			'disabled_categories'     => $effective['disabled_categories'],
+			'disabled_actions'        => $effective['disabled_actions'],
+			'fetched_at'              => $stored['fetched_at'],
+			'last_error'              => $stored['last_error'],
 		];
 	}
 

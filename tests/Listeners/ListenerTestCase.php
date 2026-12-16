@@ -7,6 +7,8 @@ namespace Netivo\Module\ActionLogger\Tests\Listeners;
 use Brain\Monkey\Functions;
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Listeners\AbstractListener;
+use Netivo\Module\ActionLogger\Listeners\EventFilter;
+use Netivo\Module\ActionLogger\Transport\CollectionRemoteConfig;
 use Netivo\Module\ActionLogger\Tests\Support\RecordingSink;
 use Netivo\Module\ActionLogger\Tests\TestCase;
 use WP_User;
@@ -55,7 +57,19 @@ abstract class ListenerTestCase extends TestCase {
 	 * @param class-string<AbstractListener> $class Listener class.
 	 */
 	protected function listen( string $class ): AbstractListener {
-		$listener = new $class( $this->sink, Config::from_array( [] ) );
+		return $this->listenWithConfig( $class );
+	}
+
+	/**
+	 * Creates and registers a listener with custom Config values and optional remote policy.
+	 *
+	 * @param class-string<AbstractListener> $class  Listener class.
+	 * @param array<string, mixed>           $values Config array overrides.
+	 */
+	protected function listenWithConfig( string $class, array $values = [], ?CollectionRemoteConfig $remote = null ): AbstractListener {
+		$this->hooks = [];
+		$config      = Config::from_array( $values );
+		$listener    = new $class( $this->sink, $config, new EventFilter( $config, $remote ) );
 		$listener->register();
 
 		return $listener;

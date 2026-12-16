@@ -80,7 +80,7 @@ class UserListener extends AbstractListener {
 		}
 
 		$severity = [] !== array_intersect( $roles, self::PRIVILEGED_ROLES ) ? 'critical' : 'info';
-		$this->log( 'user', 'user_created', $this->user_entity( $user ), null, [ 'roles' => $roles ], $severity );
+		$this->log( 'user', 'user_created', $this->user_entity( $user ), null, [ 'roles' => $roles ], $severity, null, $roles );
 	}
 
 	/**
@@ -113,7 +113,7 @@ class UserListener extends AbstractListener {
 		}
 
 		$severity = ( $password_changed || isset( $changes['user_email'] ) ) ? 'warning' : 'info';
-		$this->log( 'user', 'profile_updated', $this->user_entity( $user ), $changes, [], $severity );
+		$this->log( 'user', 'profile_updated', $this->user_entity( $user ), $changes, [], $severity, null, array_values( $user->roles ) );
 	}
 
 	/**

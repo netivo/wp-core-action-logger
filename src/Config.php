@@ -8,6 +8,7 @@
 namespace Netivo\Module\ActionLogger;
 
 use Netivo\Core\Theme;
+use Netivo\Module\ActionLogger\Payload\EventPayload;
 use ReflectionException;
 use ReflectionProperty;
 
@@ -55,6 +56,16 @@ final class Config {
 	public const DEFAULT_MEMORY_WARN_PERCENT = 80;
 
 	/**
+	 * Valid WooCommerce collection modes for automatic activity filtering.
+	 */
+	public const WC_COLLECTION_MODES = [ 'all', 'manual_only', 'off' ];
+
+	/**
+	 * Valid request contexts that may be excluded from logging (`admin` is always tracked).
+	 */
+	public const EXCLUDABLE_CONTEXTS = [ 'front', 'cron', 'rest', 'cli', 'ajax' ];
+
+	/**
 	 * Logged-in users with this capability are not measured by the Web Vitals
 	 * collector (administrators skew real-user data; customers are kept).
 	 */
@@ -94,6 +105,12 @@ final class Config {
 		'capture_db_errors'         => 'NETIVO_ACTION_LOGGER_CAPTURE_DB_ERRORS',
 		'capture_endpoint_errors'   => 'NETIVO_ACTION_LOGGER_CAPTURE_ENDPOINT_ERRORS',
 		'memory_warn_percent'       => 'NETIVO_ACTION_LOGGER_MEMORY_WARN_PERCENT',
+		'wc_stock_changes'          => 'NETIVO_ACTION_LOGGER_WC_STOCK_CHANGES',
+		'wc_order_status_changes'   => 'NETIVO_ACTION_LOGGER_WC_ORDER_STATUS_CHANGES',
+		'excluded_roles'            => 'NETIVO_ACTION_LOGGER_EXCLUDED_ROLES',
+		'excluded_contexts'         => 'NETIVO_ACTION_LOGGER_EXCLUDED_CONTEXTS',
+		'disabled_categories'       => 'NETIVO_ACTION_LOGGER_DISABLED_CATEGORIES',
+		'disabled_actions'          => 'NETIVO_ACTION_LOGGER_DISABLED_ACTIONS',
 	];
 
 	/**
@@ -125,8 +142,14 @@ final class Config {
 	 * @param int        $emergency_fatal_cooldown  Cooldown in seconds between emergency HTTP fatal reports (0 = disabled).
 	 * @param bool       $capture_runtime_errors    Whether non-fatal runtime PHP errors are captured via set_error_handler().
 	 * @param bool       $capture_db_errors         Whether `$wpdb` / `$EZSQL_ERROR` SQL errors are captured on shutdown.
-	 * @param bool       $capture_endpoint_errors   Whether REST API (`>= 500`, `401`, `403`, `429`) and AJAX failures are captured.
-	 * @param int        $memory_warn_percent       Peak memory warning threshold percentage (0 = disabled; positive clamped to 50-99).
+	 * @param bool          $capture_endpoint_errors   Whether REST API (`>= 500`, `401`, `403`, `429`) and AJAX failures are captured.
+	 * @param int           $memory_warn_percent       Peak memory warning threshold percentage (0 = disabled; positive clamped to 50-99).
+	 * @param string|null   $wc_stock_changes          Local override for WooCommerce stock tracking (`all`, `manual_only`, `off`, or null for remote).
+	 * @param string|null   $wc_order_status_changes   Local override for WooCommerce order status tracking (`all`, `manual_only`, `off`, or null for remote).
+	 * @param string[]|null $excluded_roles            Local override of excluded user roles (null defers to remote).
+	 * @param string[]|null $excluded_contexts         Local override of excluded request contexts (null defers to remote).
+	 * @param string[]|null $disabled_categories       Local override of disabled categories (null defers to remote).
+	 * @param string[]|null $disabled_actions          Local override of disabled action slugs (null defers to remote).
 	 */
 	public function __construct(
 		private readonly string $api_url,
@@ -147,7 +170,13 @@ final class Config {
 		private readonly bool $capture_runtime_errors = true,
 		private readonly bool $capture_db_errors = true,
 		private readonly bool $capture_endpoint_errors = true,
-		private readonly int $memory_warn_percent = self::DEFAULT_MEMORY_WARN_PERCENT
+		private readonly int $memory_warn_percent = self::DEFAULT_MEMORY_WARN_PERCENT,
+		private readonly ?string $wc_stock_changes = null,
+		private readonly ?string $wc_order_status_changes = null,
+		private readonly ?array $excluded_roles = null,
+		private readonly ?array $excluded_contexts = null,
+		private readonly ?array $disabled_categories = null,
+		private readonly ?array $disabled_actions = null
 	) {
 	}
 
@@ -227,8 +256,71 @@ final class Config {
 			self::to_bool( $values['capture_runtime_errors'] ?? true ),
 			self::to_bool( $values['capture_db_errors'] ?? true ),
 			self::to_bool( $values['capture_endpoint_errors'] ?? true ),
-			self::to_memory_warn_percent( $values['memory_warn_percent'] ?? self::DEFAULT_MEMORY_WARN_PERCENT )
+			self::to_memory_warn_percent( $values['memory_warn_percent'] ?? self::DEFAULT_MEMORY_WARN_PERCENT ),
+			self::to_wc_mode( $values['wc_stock_changes'] ?? null ),
+			self::to_wc_mode( $values['wc_order_status_changes'] ?? null ),
+			self::to_slug_list( $values['excluded_roles'] ?? null, true ),
+			self::to_slug_list( $values['excluded_contexts'] ?? null, true, self::EXCLUDABLE_CONTEXTS ),
+			self::to_slug_list( $values['disabled_categories'] ?? null, true, EventPayload::CATEGORIES ),
+			self::to_slug_list( $values['disabled_actions'] ?? null, false )
 		);
+	}
+
+	/**
+	 * Normalizes a WooCommerce collection mode, or returns null to defer to remote settings.
+	 *
+	 * @param mixed $value Raw value.
+	 *
+	 * @return string|null
+	 */
+	private static function to_wc_mode( mixed $value ): ?string {
+		if ( ! is_string( $value ) ) {
+			return null;
+		}
+		$normalized = strtolower( trim( $value ) );
+
+		return in_array( $normalized, self::WC_COLLECTION_MODES, true ) ? $normalized : null;
+	}
+
+	/**
+	 * Normalizes a comma-separated string or string array into deduplicated slugs;
+	 * returns null when unset, or `[]` for `'none'`.
+	 *
+	 * @param mixed         $value     Raw value.
+	 * @param bool          $lowercase Whether to lowercase slugs.
+	 * @param string[]|null $allowed   Optional allowlist of slugs.
+	 *
+	 * @return string[]|null
+	 */
+	private static function to_slug_list( mixed $value, bool $lowercase, ?array $allowed = null ): ?array {
+		if ( null === $value ) {
+			return null;
+		}
+		if ( is_string( $value ) ) {
+			$trimmed = trim( $value );
+			if ( '' === $trimmed ) {
+				return null;
+			}
+			if ( 'none' === strtolower( $trimmed ) ) {
+				return [];
+			}
+			$items = preg_split( '/[\s,]+/', $trimmed ) ?: [];
+		} elseif ( is_array( $value ) ) {
+			$items = array_filter( $value, 'is_string' );
+		} else {
+			return null;
+		}
+
+		$result = [];
+		foreach ( $items as $item ) {
+			$clean = $lowercase ? strtolower( trim( $item ) ) : trim( $item );
+			if ( '' === $clean || ( null !== $allowed && ! in_array( $clean, $allowed, true ) ) ) {
+				continue;
+			}
+			$result[ $clean ] = $clean;
+		}
+
+		return array_values( $result );
 	}
 
 	/**
@@ -326,6 +418,12 @@ final class Config {
 			'capture_db_errors'         => true,
 			'capture_endpoint_errors'   => true,
 			'memory_warn_percent'       => self::DEFAULT_MEMORY_WARN_PERCENT,
+			'wc_stock_changes'          => null,
+			'wc_order_status_changes'   => null,
+			'excluded_roles'            => null,
+			'excluded_contexts'         => null,
+			'disabled_categories'       => null,
+			'disabled_actions'          => null,
 		];
 	}
 
@@ -570,6 +668,15 @@ final class Config {
 	}
 
 	/**
+	 * Full URL of the endpoint returning the site's collection granularity settings.
+	 *
+	 * @return string
+	 */
+	public function collection_config_endpoint(): string {
+		return $this->endpoint() . '/collection-config';
+	}
+
+	/**
 	 * Whether the Web Vitals collector may load (the dashboard can still disable it).
 	 *
 	 * @return bool
@@ -685,6 +792,60 @@ final class Config {
 	 */
 	public function memory_warn_percent(): int {
 		return $this->memory_warn_percent;
+	}
+
+	/**
+	 * Local override for WooCommerce stock tracking mode, or null to defer to remote settings.
+	 *
+	 * @return string|null
+	 */
+	public function wc_stock_changes(): ?string {
+		return $this->wc_stock_changes;
+	}
+
+	/**
+	 * Local override for WooCommerce order status tracking mode, or null to defer to remote settings.
+	 *
+	 * @return string|null
+	 */
+	public function wc_order_status_changes(): ?string {
+		return $this->wc_order_status_changes;
+	}
+
+	/**
+	 * Local override of excluded WordPress user roles, or null to defer to remote settings.
+	 *
+	 * @return string[]|null
+	 */
+	public function excluded_roles(): ?array {
+		return $this->excluded_roles;
+	}
+
+	/**
+	 * Local override of excluded request contexts, or null to defer to remote settings.
+	 *
+	 * @return string[]|null
+	 */
+	public function excluded_contexts(): ?array {
+		return $this->excluded_contexts;
+	}
+
+	/**
+	 * Local override of disabled event categories, or null to defer to remote settings.
+	 *
+	 * @return string[]|null
+	 */
+	public function disabled_categories(): ?array {
+		return $this->disabled_categories;
+	}
+
+	/**
+	 * Local override of disabled action slugs, or null to defer to remote settings.
+	 *
+	 * @return string[]|null
+	 */
+	public function disabled_actions(): ?array {
+		return $this->disabled_actions;
 	}
 
 	/**

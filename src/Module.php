@@ -21,6 +21,7 @@ use Netivo\Module\ActionLogger\Health\CronMonitor;
 use Netivo\Module\ActionLogger\Listeners\AbstractListener;
 use Netivo\Module\ActionLogger\Listeners\AuthListener;
 use Netivo\Module\ActionLogger\Listeners\ContentListener;
+use Netivo\Module\ActionLogger\Listeners\EventFilter;
 use Netivo\Module\ActionLogger\Listeners\HttpFailureListener;
 use Netivo\Module\ActionLogger\Listeners\MailListener;
 use Netivo\Module\ActionLogger\Listeners\SettingsListener;
@@ -31,6 +32,7 @@ use Netivo\Module\ActionLogger\Performance\ResourcePressureMonitor;
 use Netivo\Module\ActionLogger\Performance\SlowRequestMonitor;
 use Netivo\Module\ActionLogger\Security\FileIntegrityMonitor;
 use Netivo\Module\ActionLogger\Transport\Client;
+use Netivo\Module\ActionLogger\Transport\CollectionRemoteConfig;
 use Netivo\Module\ActionLogger\Transport\Dispatcher;
 use Netivo\Module\ActionLogger\Transport\ErrorDispatcher;
 use Netivo\Module\ActionLogger\Transport\ErrorQueue;
@@ -149,6 +151,20 @@ class Module {
 	private ?VitalsRemoteConfig $vitals_remote = null;
 
 	/**
+	 * Cached event collection granularity settings from the dashboard, refreshed by WP-Cron.
+	 *
+	 * @var CollectionRemoteConfig|null
+	 */
+	private ?CollectionRemoteConfig $collection_remote = null;
+
+	/**
+	 * Central collection granularity filter shared with listeners.
+	 *
+	 * @var EventFilter|null
+	 */
+	private ?EventFilter $event_filter = null;
+
+	/**
 	 * Opt-in daily file integrity monitor.
 	 *
 	 * @var FileIntegrityMonitor|null
@@ -236,6 +252,8 @@ class Module {
 			$this->error_collector->register();
 			$this->vitals_remote = new VitalsRemoteConfig( $this->client );
 			$this->vitals_remote->register();
+			$this->collection_remote = new CollectionRemoteConfig( $this->client );
+			$this->collection_remote->register();
 
 			$this->boot_cli();
 
@@ -244,6 +262,7 @@ class Module {
 				$this->worker->unschedule();
 				$this->error_worker->unschedule();
 				$this->error_collector->unschedule();
+				$this->collection_remote->unschedule();
 				wp_clear_scheduled_hook( FileIntegrityMonitor::HOOK );
 				$this->boot_vitals( $config );
 				$this->boot_admin();
@@ -254,7 +273,9 @@ class Module {
 			$this->worker->schedule();
 			$this->error_worker->schedule();
 			$this->error_collector->schedule();
+			$this->collection_remote->schedule();
 
+			$this->event_filter     = new EventFilter( $config, $this->collection_remote );
 			$this->dispatcher       = new Dispatcher( $config, $this->queue, $this->client, $this->status );
 			$this->error_dispatcher = new ErrorDispatcher( $config, $this->error_queue, $this->client, $this->status );
 			$this->worker->after_run( [ new CronMonitor( $this->client, $this->error_dispatcher ), 'run' ] );
@@ -315,23 +336,24 @@ class Module {
 	 * @return AbstractListener[]
 	 */
 	protected function listeners( EventSink $sink, Config $config ): array {
+		$filter    = $this->event_filter ?? new EventFilter( $config, $this->collection_remote );
 		$listeners = [
-			new AuthListener( $sink, $config ),
-			new ContentListener( $sink, $config ),
-			new SystemListener( $sink, $config ),
-			new UserListener( $sink, $config ),
-			new SettingsListener( $sink, $config ),
+			new AuthListener( $sink, $config, $filter ),
+			new ContentListener( $sink, $config, $filter ),
+			new SystemListener( $sink, $config, $filter ),
+			new UserListener( $sink, $config, $filter ),
+			new SettingsListener( $sink, $config, $filter ),
 		];
 
 		// Plugins are loaded before after_setup_theme, so WooCommerce is detectable here.
 		if ( class_exists( 'WooCommerce' ) ) {
-			$listeners[] = new WooCommerceListener( $sink, $config );
+			$listeners[] = new WooCommerceListener( $sink, $config, $filter );
 		}
 		if ( $config->mail_tracking_enabled() ) {
-			$listeners[] = new MailListener( $sink, $config );
+			$listeners[] = new MailListener( $sink, $config, $filter );
 		}
 		if ( $config->http_failures_enabled() ) {
-			$listeners[] = new HttpFailureListener( $sink, $config );
+			$listeners[] = new HttpFailureListener( $sink, $config, $filter );
 		}
 
 		return $listeners;
@@ -410,7 +432,7 @@ class Module {
 			return;
 		}
 
-		new Admin( $this->config, $this->queue, $this->status, $this->client, $this->worker, $this->vitals_remote );
+		new Admin( $this->config, $this->queue, $this->status, $this->client, $this->worker, $this->vitals_remote, $this->collection_remote );
 	}
 
 	/**

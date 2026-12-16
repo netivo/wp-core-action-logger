@@ -28,15 +28,25 @@ if ( ! defined( 'ABSPATH' ) ) {
 abstract class AbstractListener {
 
 	/**
+	 * Event collection granularity filter.
+	 *
+	 * @var EventFilter
+	 */
+	protected readonly EventFilter $filter;
+
+	/**
 	 * AbstractListener constructor.
 	 *
-	 * @param EventSink $sink   Receives captured events.
-	 * @param Config    $config Module configuration.
+	 * @param EventSink        $sink   Receives captured events.
+	 * @param Config           $config Module configuration.
+	 * @param EventFilter|null $filter Optional shared event granularity filter.
 	 */
 	public function __construct(
 		protected readonly EventSink $sink,
-		protected readonly Config $config
+		protected readonly Config $config,
+		?EventFilter $filter = null
 	) {
+		$this->filter = $filter ?? new EventFilter( $config );
 	}
 
 	/**
@@ -100,15 +110,16 @@ abstract class AbstractListener {
 	}
 
 	/**
-	 * Captures an event. Never throws.
+	 * Captures an event if permitted by granularity rules. Never throws.
 	 *
-	 * @param string                    $category Event category.
-	 * @param string                    $action   Action slug.
-	 * @param array<string, mixed>      $entity   Affected object.
-	 * @param array<string, mixed>|null $changes  Changed fields.
-	 * @param array<string, mixed>      $metadata Additional context.
-	 * @param string                    $severity Event severity.
-	 * @param Actor|null                $actor    Actor; defaults to the current user.
+	 * @param string                    $category    Event category.
+	 * @param string                    $action      Action slug.
+	 * @param array<string, mixed>      $entity      Affected object.
+	 * @param array<string, mixed>|null $changes     Changed fields.
+	 * @param array<string, mixed>      $metadata    Additional context.
+	 * @param string                    $severity    Event severity.
+	 * @param Actor|null                $actor       Actor; defaults to the current user.
+	 * @param string[]|null             $actor_roles Roles for role-based collection filtering.
 	 *
 	 * @return void
 	 */
@@ -119,20 +130,24 @@ abstract class AbstractListener {
 		?array $changes = null,
 		array $metadata = [],
 		string $severity = 'info',
-		?Actor $actor = null
+		?Actor $actor = null,
+		?array $actor_roles = null
 	): void {
 		try {
-			$this->sink->dispatch(
-				EventPayload::create(
-					$category,
-					$action,
-					$actor ?? $this->actor(),
-					$entity,
-					$changes,
-					$metadata + [ 'context' => self::context() ],
-					$severity
-				)
+			$context = self::context();
+			$payload = EventPayload::create(
+				$category,
+				$action,
+				$actor ?? $this->actor(),
+				$entity,
+				$changes,
+				$metadata + [ 'context' => $context ],
+				$severity
 			);
+			if ( ! $this->filter->should_log( $payload, $context, $actor_roles ) ) {
+				return;
+			}
+			$this->sink->dispatch( $payload );
 		} catch ( Throwable $e ) {
 			unset( $e );
 		}

@@ -50,6 +50,11 @@ class WooCommerceListener extends AbstractListener {
 	];
 
 	/**
+	 * Product fields governed by `wc_stock_changes`.
+	 */
+	private const STOCK_FIELDS = [ 'stock_quantity', 'stock_status' ];
+
+	/**
 	 * Coupon fields compared on update.
 	 */
 	private const COUPON_FIELDS = [
@@ -120,6 +125,13 @@ class WooCommerceListener extends AbstractListener {
 	private array $disabled_webhooks = [];
 
 	/**
+	 * Nesting depth of WooCommerce order stock adjustment loops (`wc_reduce_stock_levels` / `wc_restore_stock_levels`).
+	 *
+	 * @var int
+	 */
+	private int $order_stock_depth = 0;
+
+	/**
 	 * Hooks the listener into WordPress.
 	 *
 	 * @return void
@@ -129,6 +141,11 @@ class WooCommerceListener extends AbstractListener {
 		$this->on( 'woocommerce_order_refunded', 'order_refunded', 10, 2 );
 		$this->on( 'woocommerce_before_delete_order', 'order_deleted', 10, 2 );
 		$this->on( 'woocommerce_trash_order', 'order_trashed' );
+
+		$this->observe( 'woocommerce_can_reduce_order_stock', 'order_stock_started', 999, 2 );
+		$this->observe( 'woocommerce_can_restore_order_stock', 'order_stock_started', 999, 2 );
+		$this->on( 'woocommerce_reduce_order_stock', 'order_stock_finished', 999 );
+		$this->on( 'woocommerce_restore_order_stock', 'order_stock_finished', 999 );
 
 		$this->on( 'woocommerce_before_product_object_save', 'product_before_save' );
 		$this->on( 'woocommerce_new_product', 'product_created', 10, 2 );
@@ -152,6 +169,28 @@ class WooCommerceListener extends AbstractListener {
 	}
 
 	/**
+	 * Tracks entry into WooCommerce order stock reduction or restoration.
+	 *
+	 * @param mixed $can_change Whether stock adjustment will run.
+	 *
+	 * @return void
+	 */
+	public function order_stock_started( mixed $can_change ): void {
+		if ( (bool) $can_change ) {
+			++$this->order_stock_depth;
+		}
+	}
+
+	/**
+	 * Tracks completion of WooCommerce order stock reduction or restoration.
+	 *
+	 * @return void
+	 */
+	public function order_stock_finished(): void {
+		$this->order_stock_depth = max( 0, $this->order_stock_depth - 1 );
+	}
+
+	/**
 	 * Order moved to another status.
 	 *
 	 * @param int           $order_id Order ID.
@@ -162,6 +201,14 @@ class WooCommerceListener extends AbstractListener {
 	 * @return void
 	 */
 	public function order_status_changed( int $order_id, string $from, string $to, ?WC_Order $order = null ): void {
+		$mode = $this->filter->wc_order_status_changes();
+		if ( 'off' === $mode ) {
+			return;
+		}
+		if ( 'manual_only' === $mode && ! $this->is_manual_order_context() ) {
+			return;
+		}
+
 		$order = $order ?? wc_get_order( $order_id );
 		if ( ! $order instanceof WC_Order ) {
 			return;
@@ -289,8 +336,53 @@ class WooCommerceListener extends AbstractListener {
 			return;
 		}
 
+		$is_order_stock = $this->order_stock_depth > 0;
+		$has_stock_edit = isset( $changes['stock_quantity'] ) || isset( $changes['stock_status'] );
+		$stock_mode     = $this->filter->wc_stock_changes();
+
+		if ( $has_stock_edit && ( 'off' === $stock_mode || ( 'manual_only' === $stock_mode && ( $is_order_stock || ! $this->is_manual_product_context() ) ) ) ) {
+			foreach ( self::STOCK_FIELDS as $field ) {
+				unset( $changes[ $field ] );
+			}
+			if ( [] === $changes ) {
+				return;
+			}
+			$has_stock_edit = false;
+		}
+
+		$metadata = $this->product_metadata( $product );
+		if ( $is_order_stock && $has_stock_edit ) {
+			$metadata['stock_trigger'] = 'order';
+		}
+
 		$action = 'variation' === $product->get_type() ? 'product_variation_updated' : 'product_updated';
-		$this->log( 'woocommerce', $action, $this->product_entity( $product ), $changes, $this->product_metadata( $product ) );
+		$this->log( 'woocommerce', $action, $this->product_entity( $product ), $changes, $metadata );
+	}
+
+	/**
+	 * Whether the current request represents an authenticated manual product edit in wp-admin.
+	 *
+	 * @return bool
+	 */
+	private function is_manual_product_context(): bool {
+		if ( ! in_array( self::context(), [ 'admin', 'ajax' ], true ) || null === $this->actor()->id() ) {
+			return false;
+		}
+
+		return ! function_exists( 'current_user_can' ) || current_user_can( 'edit_products' );
+	}
+
+	/**
+	 * Whether the current request represents an authenticated manual order transition in wp-admin.
+	 *
+	 * @return bool
+	 */
+	private function is_manual_order_context(): bool {
+		if ( ! in_array( self::context(), [ 'admin', 'ajax' ], true ) || null === $this->actor()->id() ) {
+			return false;
+		}
+
+		return ! function_exists( 'current_user_can' ) || current_user_can( 'edit_shop_orders' );
 	}
 
 	/**

@@ -79,7 +79,8 @@ class AuthListener extends AbstractListener {
 	 * @return void
 	 */
 	public function logged_in( string $user_login, WP_User $user ): void {
-		$this->log( 'auth', 'wp_login', $this->user_entity( $user ), null, [ 'roles' => array_values( $user->roles ) ], 'info', $this->actor_for( $user ) );
+		$roles = array_values( $user->roles );
+		$this->log( 'auth', 'wp_login', $this->user_entity( $user ), null, [ 'roles' => $roles ], 'info', $this->actor_for( $user ), $roles );
 	}
 
 	/**
@@ -97,7 +98,7 @@ class AuthListener extends AbstractListener {
 			return;
 		}
 
-		$this->log( 'auth', 'wp_logout', $this->user_entity( $user ), null, [], 'info', $this->actor_for( $user ) );
+		$this->log( 'auth', 'wp_logout', $this->user_entity( $user ), null, [], 'info', $this->actor_for( $user ), array_values( $user->roles ) );
 	}
 
 	/**
@@ -276,7 +277,18 @@ class AuthListener extends AbstractListener {
 	 * @return void
 	 */
 	public function password_reset_requested( string $user_login ): void {
-		$this->log( 'auth', 'password_reset_requested', [ 'type' => 'user', 'title' => $user_login ], null, [], 'info', $this->anonymous( $user_login ) );
+		$roles = null;
+		if ( [] !== $this->filter->excluded_roles() && function_exists( 'get_user_by' ) ) {
+			$user = get_user_by( 'login', $user_login );
+			if ( ! $user instanceof WP_User && str_contains( $user_login, '@' ) ) {
+				$user = get_user_by( 'email', $user_login );
+			}
+			if ( $user instanceof WP_User ) {
+				$roles = array_values( $user->roles );
+			}
+		}
+
+		$this->log( 'auth', 'password_reset_requested', [ 'type' => 'user', 'title' => $user_login ], null, [], 'info', $this->anonymous( $user_login ), $roles );
 	}
 
 	/**
@@ -287,7 +299,7 @@ class AuthListener extends AbstractListener {
 	 * @return void
 	 */
 	public function password_reset( WP_User $user ): void {
-		$this->log( 'auth', 'password_reset', $this->user_entity( $user ), null, [], 'warning', $this->actor_for( $user ) );
+		$this->log( 'auth', 'password_reset', $this->user_entity( $user ), null, [], 'warning', $this->actor_for( $user ), array_values( $user->roles ) );
 	}
 
 	/**

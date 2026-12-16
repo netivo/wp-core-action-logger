@@ -161,6 +161,59 @@ $nt_al_format = static function ( ?int $timestamp ): string {
 			</td>
 		</tr>
 	<?php endif; ?>
+	<?php if ( is_array( $this->collection ) ) : ?>
+		<?php $nt_al_col = $this->collection; ?>
+		<tr>
+			<th scope="row"><?php esc_html_e( 'Event collection', 'netivo' ); ?></th>
+			<td>
+				<p class="description">
+					<?php
+					echo esc_html(
+						sprintf(
+							/* translators: 1: WC stock mode, 2: WC order status mode. */
+							__( 'WooCommerce stock: %1$s · Order status: %2$s', 'netivo' ),
+							$nt_al_col['wc_stock_changes'],
+							$nt_al_col['wc_order_status_changes']
+						)
+					);
+					?>
+				</p>
+				<p class="description">
+					<?php
+					echo esc_html(
+						sprintf(
+							/* translators: 1: excluded roles, 2: excluded contexts. */
+							__( 'Excluded roles: %1$s · Excluded contexts: %2$s', 'netivo' ),
+							[] === $nt_al_col['excluded_roles'] ? '—' : implode( ', ', $nt_al_col['excluded_roles'] ),
+							[] === $nt_al_col['excluded_contexts'] ? '—' : implode( ', ', $nt_al_col['excluded_contexts'] )
+						)
+					);
+					?>
+				</p>
+				<?php if ( [] !== $nt_al_col['disabled_categories'] || [] !== $nt_al_col['disabled_actions'] ) : ?>
+					<p class="description">
+						<?php
+						echo esc_html(
+							sprintf(
+								/* translators: 1: disabled categories, 2: disabled actions. */
+								__( 'Disabled categories: %1$s · Disabled actions: %2$s', 'netivo' ),
+								[] === $nt_al_col['disabled_categories'] ? '—' : implode( ', ', $nt_al_col['disabled_categories'] ),
+								[] === $nt_al_col['disabled_actions'] ? '—' : implode( ', ', $nt_al_col['disabled_actions'] )
+							)
+						);
+						?>
+					</p>
+				<?php endif; ?>
+				<p class="description">
+					<?php /* translators: %s: date and time. */ ?>
+					<?php echo esc_html( sprintf( __( 'Settings fetched: %s', 'netivo' ), $nt_al_format( $nt_al_col['fetched_at'] ) ) ); ?>
+					<?php if ( '' !== $nt_al_col['last_error'] ) : ?>
+						&middot; <code><?php echo esc_html( $nt_al_col['last_error'] ); ?></code>
+					<?php endif; ?>
+				</p>
+			</td>
+		</tr>
+	<?php endif; ?>
 	<tr>
 		<th scope="row"><?php esc_html_e( 'Module version', 'netivo' ); ?></th>
 		<td><?php echo esc_html( $this->version ); ?></td>
