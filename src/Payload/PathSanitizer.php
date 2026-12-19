@@ -7,6 +7,8 @@
 
 namespace Netivo\Module\ActionLogger\Payload;
 
+use Netivo\Module\ActionLogger\ErrorLog\FileScanner;
+
 if ( ! defined( 'ABSPATH' ) ) {
 	header( 'HTTP/1.0 403 Forbidden' );
 	exit;
@@ -70,12 +72,18 @@ final class PathSanitizer {
 	 * @return string[]
 	 */
 	private static function roots(): array {
-		$abspath = rtrim( str_replace( '\\', '/', ABSPATH ), '/' );
-		$parent  = rtrim( str_replace( '\\', '/', dirname( ABSPATH ) ), '/' );
+		$abspath     = rtrim( str_replace( '\\', '/', ABSPATH ), '/' );
+		$parent      = rtrim( str_replace( '\\', '/', dirname( $abspath ) ), '/' );
+		$grandparent = '' !== $parent ? rtrim( str_replace( '\\', '/', dirname( $parent ) ), '/' ) : '';
+
+		$candidates = [ $abspath, $parent ];
+		if ( '' !== $grandparent && $grandparent !== $parent && ! FileScanner::is_system_root( $grandparent ) ) {
+			$candidates[] = $grandparent;
+		}
 
 		$roots = array_values(
 			array_filter(
-				array_unique( [ $abspath, $parent ] ),
+				array_unique( $candidates ),
 				static fn ( string $root ): bool => '' !== $root && '/' !== $root
 			)
 		);

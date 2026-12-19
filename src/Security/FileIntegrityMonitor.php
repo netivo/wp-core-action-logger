@@ -20,9 +20,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Class FileIntegrityMonitor
  *
- * Opt-in daily WP-Cron monitor computing SHA-256 hashes of critical root and
- * mu-plugin files to detect out-of-band edits or tampering. Never transmits
- * file contents; only relative paths and hash transitions are logged.
+ * Daily WP-Cron monitor (enabled by default; disable via `file_integrity_enabled = false`)
+ * computing SHA-256 hashes of critical root and mu-plugin files to detect out-of-band edits
+ * or tampering. Never transmits file contents; only relative paths and hash transitions are logged.
  */
 class FileIntegrityMonitor {
 

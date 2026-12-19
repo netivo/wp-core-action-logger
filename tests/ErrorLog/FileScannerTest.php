@@ -4,6 +4,7 @@ declare( strict_types=1 );
 
 namespace Netivo\Module\ActionLogger\Tests\ErrorLog;
 
+use Brain\Monkey\Filters;
 use Netivo\Module\ActionLogger\ErrorLog\FileScanner;
 use Netivo\Module\ActionLogger\Tests\TestCase;
 
@@ -20,6 +21,7 @@ final class FileScannerTest extends TestCase {
 	protected function tearDown(): void {
 		ini_set( 'error_log', false === $this->original_ini_error_log ? '' : $this->original_ini_error_log );
 		$this->remove_tree( WP_CONTENT_DIR );
+		$this->remove_tree( dirname( rtrim( ABSPATH, '/\\' ) ) . '/logs' );
 		parent::tearDown();
 	}
 
@@ -96,5 +98,55 @@ final class FileScannerTest extends TestCase {
 		$found = ( new FileScanner() )->discover();
 
 		self::assertArrayNotHasKey( WP_CONTENT_DIR . '/debug.log', $found );
+	}
+
+	public function test_discovers_cpanel_directadmin_and_plesk_logs_and_ignores_archives_and_access_logs(): void {
+		$logs_dir = rtrim( dirname( rtrim( ABSPATH, '/\\' ) ), '/\\' ) . '/logs';
+		mkdir( $logs_dir, 0777, true );
+
+		$cpanel      = $logs_dir . '/example_com.php.error.log';
+		$directadmin = $logs_dir . '/example.com.error.log';
+		$plesk_err   = $logs_dir . '/error_log';
+		$plesk_proxy = $logs_dir . '/proxy_error_log';
+		$archive     = $logs_dir . '/example.com.error.log.gz';
+		$rotated     = $logs_dir . '/example.com.error.log.1';
+		$access      = $logs_dir . '/example.com.access_error.log';
+
+		foreach ( [ $cpanel, $directadmin, $plesk_err, $plesk_proxy, $archive, $rotated, $access ] as $file ) {
+			file_put_contents( $file, '' );
+		}
+
+		$found = ( new FileScanner() )->discover();
+
+		self::assertSame( 'server_parent_error_log', $found[ $cpanel ] ?? null );
+		self::assertSame( 'server_parent_error_log', $found[ $directadmin ] ?? null );
+		self::assertSame( 'server_parent_error_log', $found[ $plesk_err ] ?? null );
+		self::assertSame( 'server_parent_error_log', $found[ $plesk_proxy ] ?? null );
+		self::assertArrayNotHasKey( $archive, $found );
+		self::assertArrayNotHasKey( $rotated, $found );
+		self::assertArrayNotHasKey( $access, $found );
+	}
+
+	public function test_paths_filter_can_add_custom_log_and_remove_detected_log(): void {
+		$default = WP_CONTENT_DIR . '/debug.log';
+		$custom  = WP_CONTENT_DIR . '/custom-app.log';
+		file_put_contents( $default, '' );
+		file_put_contents( $custom, '' );
+
+		Filters\expectApplied( FileScanner::PATHS_FILTER )
+			->once()
+			->andReturnUsing(
+				static function ( array $paths ) use ( $default, $custom ): array {
+					unset( $paths[ $default ] );
+					$paths[ $custom ] = 'custom_error_log';
+
+					return $paths;
+				}
+			);
+
+		$found = ( new FileScanner() )->discover();
+
+		self::assertArrayNotHasKey( $default, $found );
+		self::assertSame( 'custom_error_log', $found[ $custom ] ?? null );
 	}
 }

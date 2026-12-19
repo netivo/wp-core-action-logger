@@ -70,10 +70,10 @@ return [
 | `vitals_enabled` | `NETIVO_ACTION_LOGGER_VITALS_ENABLED` | `true` | Load the Web Vitals collector on front-end pages |
 | `vitals_sample_rate` | `NETIVO_ACTION_LOGGER_VITALS_SAMPLE_RATE` | — | 0–1; overrides the dashboard sample rate (default 100 %) |
 | `vitals_exclude_capability` | `NETIVO_ACTION_LOGGER_VITALS_EXCLUDE_CAPABILITY` | `manage_options` | Logged-in users with this capability are not measured (customers are); `none` measures everyone |
-| `file_integrity_enabled` | `NETIVO_ACTION_LOGGER_FILE_INTEGRITY_ENABLED` | `false` | Opt-in daily WP-Cron SHA-256 baseline monitor for critical files |
+| `file_integrity_enabled` | `NETIVO_ACTION_LOGGER_FILE_INTEGRITY_ENABLED` | `true` | Daily WP-Cron SHA-256 baseline monitor for critical files (set `false` to disable) |
 | `mail_tracking` | `NETIVO_ACTION_LOGGER_MAIL_TRACKING` | `true` | Log `wp_mail_failed` errors (domains + redacted error metadata only) |
-| `http_failures_enabled` | `NETIVO_ACTION_LOGGER_HTTP_FAILURES_ENABLED` | `false` | Opt-in logger for external HTTP API 5xx / 429 / transport failures |
-| `slow_request_ms` | `NETIVO_ACTION_LOGGER_SLOW_REQUEST_MS` | `0` | Opt-in threshold (ms) for `Performance\SlowRequestMonitor` (`0` = disabled) |
+| `http_failures_enabled` | `NETIVO_ACTION_LOGGER_HTTP_FAILURES_ENABLED` | `true` | Logger for external HTTP API 5xx / 429 / transport failures (set `false` to disable) |
+| `slow_request_ms` | `NETIVO_ACTION_LOGGER_SLOW_REQUEST_MS` | `1500` | Threshold (ms) for `Performance\SlowRequestMonitor` (enabled by default; `0` or `false` disables) |
 | `slow_query_explain` | `NETIVO_ACTION_LOGGER_SLOW_QUERY_EXPLAIN` | `false` | Opt-in read-only `EXPLAIN` plans on slow `SELECT` queries via `Performance\SqlExplainRunner` (requires `SAVEQUERIES` already active) |
 | `slow_request_sample_rate` | `NETIVO_ACTION_LOGGER_SLOW_REQUEST_SAMPLE_RATE` | `1.0` | Fraction (`0`–`1`) of slow requests sampled when `slow_request_ms > 0` |
 | `emergency_fatal_cooldown` | `NETIVO_ACTION_LOGGER_EMERGENCY_FATAL_COOLDOWN` | `60` | Minimum seconds between direct emergency HTTP fatal reports (`0` disables; `10`–`3600`) |
@@ -110,10 +110,10 @@ With the lock, `theme_options` are ignored for `api_url`, `api_key` and `enabled
 WP-Cron runs on page visits; on low-traffic sites consider triggering `wp-cron.php` from a system cron.
 
 ## Web Vitals
-Every public front-end page loads `assets/js/netivo-vitals.min.js` (handle `netivo-vitals`, deferred, ~7.0 KB gzip, built from `packages/vitals-collector` with Google's `web-vitals` 6.2.3). It reports LCP, INP, CLS, FCP and TTFB—and opt-in browser JS errors when enabled in the dashboard—straight from the visitor's browser to the API with a public, write-only key, so measuring adds no PHP work beyond one script tag.
+Every public front-end page loads `assets/js/netivo-vitals.min.js` (handle `netivo-vitals`, deferred, ~7.0 KB gzip, built from `packages/vitals-collector` with Google's `web-vitals` 6.2.3). It reports LCP, INP, CLS, FCP and TTFB—and browser JS errors when `capture_js_errors` is enabled (enabled by default in the dashboard)—straight from the visitor's browser to the API with a public, write-only key, so measuring adds no PHP work beyond one script tag.
 
 - No extra configuration: a twice-daily WP-Cron job fetches the public key and sample rate from the API with the site token (`wp action-logger vitals-config --refresh` does it immediately). Until then the script is not printed.
-- Logged-in administrators (`manage_options`) are excluded from Core Web Vitals metrics and Live Mode pings (`measureVitals: false`); WooCommerce customers and other visitors are measured. When **Capture browser JS errors** (`capture_js_errors`) is enabled in the dashboard, the script also loads in errors-only mode for `wp-admin` screens and logged-in admins (capturing runtime exceptions, unhandled promise rejections, failed `<script>`/`<link>`/same-origin `<img>` assets, and same-origin `fetch()` 5xx/network failures).
+- Logged-in administrators (`manage_options`) are excluded from Core Web Vitals metrics and Live Mode pings (`measureVitals: false`); WooCommerce customers and other visitors are measured. When **Capture browser JS errors** (`capture_js_errors`, enabled by default in the dashboard) is active, the script also loads in errors-only mode for `wp-admin` screens and logged-in admins (capturing runtime exceptions, unhandled promise rejections, failed `<script>`/`<link>`/same-origin `<img>` assets, and same-origin `fetch()` 5xx/network failures).
 - Exclude the `netivo-vitals` handle from JS "combine/delay" optimizations, and purge the page cache after rotating the key in the dashboard.
 - Return `false` from `netivo_action_logger_vitals_should_load` to skip front-end loading (e.g. until cookie consent), or `netivo_action_logger_admin_js_errors_should_load` to skip `wp-admin` error capture on specific admin screens. If the theme's `vendor/` directory is outside the web root, provide the script URL with `netivo_action_logger_vitals_script_url`.
 
@@ -131,6 +131,7 @@ See `docs/architecture/web-vitals.md` in the monorepo for the full design.
 | `netivo_action_logger_skip_vitals_for_bot` | `(bool $skip, ?string $bot_slug)` — return `false` to measure Web Vitals for an identified bot |
 | `netivo_action_logger_bot_signatures` | Extend or adjust the UA fragment => bot slug map used by `Vitals\BotClassifier` |
 | `netivo_action_logger_skip_slow_request_for_bot` | `(bool $skip, ?string $bot_slug)` — return `false` to log non-5xx front-end slow requests for bots |
+| `netivo_action_logger_error_log_paths` | `array<string, string>` (`path => source`) — add custom server log files or exclude detected paths in `ErrorLog\FileScanner` |
 | `netivo_action_logger_admin_js_errors_should_load` | Return `false` to skip browser JS error capture on a `wp-admin` screen |
 | `netivo_action_logger_vitals_script_url` | Override the collector script URL |
 | `netivo_action_logger_file_integrity_paths` | Customize file paths hashed by `Security\FileIntegrityMonitor` |

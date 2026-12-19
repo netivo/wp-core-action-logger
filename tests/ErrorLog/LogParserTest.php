@@ -115,4 +115,47 @@ final class LogParserTest extends TestCase {
 		self::assertSame( 'warning', $entries[0]['level'] );
 		self::assertStringContainsString( 'forged', (string) $entries[0]['stack_trace'] );
 	}
+
+	public function test_parses_apache_and_litespeed_critical_errors_and_strips_client_ip(): void {
+		$text = "[Wed Nov 02 14:15:02.123456 2026] [core:alert] [pid 1234] [client 1.2.3.4:5678] /home/u/public_html/.htaccess: Invalid command 'RewriteFoo', referer: https://example.com\n"
+			. "[Wed Nov 02 14:16:00 2026] [error] [client 5.6.7.8] Premature end of script headers: index.php\n";
+
+		$entries = $this->parser->parse( $text );
+
+		self::assertCount( 2, $entries );
+		self::assertSame( 'critical', $entries[0]['level'] );
+		self::assertStringContainsString( "Invalid command 'RewriteFoo'", $entries[0]['message'] );
+		self::assertStringNotContainsString( '1.2.3.4', $entries[0]['message'] );
+		self::assertSame( 'error', $entries[1]['level'] );
+		self::assertSame( 'Premature end of script headers: index.php', $entries[1]['message'] );
+		self::assertStringNotContainsString( '5.6.7.8', $entries[1]['message'] );
+	}
+
+	public function test_parses_nginx_errors_and_strips_client_metadata(): void {
+		$text = "2026/11/02 14:15:02 [error] 123#456: *789 upstream timed out (110: Connection timed out) while reading response header from upstream, client: 1.2.3.4, server: example.com, request: \"GET / HTTP/2.0\"\n"
+			. "2026/11/02 14:16:00 [crit] 123#456: *790 connect() to unix:/run/php/php8.3.sock failed (2: No such file or directory)\n";
+
+		$entries = $this->parser->parse( $text );
+
+		self::assertCount( 2, $entries );
+		self::assertSame( 'error', $entries[0]['level'] );
+		self::assertSame( '2026-11-02T14:15:02.000Z', $entries[0]['occurred_at'] );
+		self::assertStringContainsString( 'upstream timed out', $entries[0]['message'] );
+		self::assertStringNotContainsString( '1.2.3.4', $entries[0]['message'] );
+		self::assertSame( 'critical', $entries[1]['level'] );
+	}
+
+	public function test_filters_404_webserver_noise_without_polluting_previous_trace(): void {
+		$text = "[02-Nov-2026 09:00:00 UTC] PHP Warning:  Real warning in /a.php on line 1\n"
+			. "[Wed Nov 02 14:15:02 2026] [error] [client 1.2.3.4] File does not exist: /var/www/favicon.ico\n"
+			. "[Wed Nov 02 14:15:03 2026] [core:error] [pid 9] [client 1.2.3.4] AH00128: File does not exist: /var/www/robots.txt\n"
+			. "[Wed Nov 02 14:15:04 2026] [autoindex:error] [pid 9] [client 1.2.3.4] AH01276: Cannot serve directory /var/www/uploads/\n"
+			. "2026/11/02 14:15:05 [error] 12#34: *56 open() \"/var/www/missing.png\" failed (2: No such file or directory), client: 1.2.3.4\n";
+
+		$entries = $this->parser->parse( $text );
+
+		self::assertCount( 1, $entries );
+		self::assertSame( 'Real warning', $entries[0]['message'] );
+		self::assertNull( $entries[0]['stack_trace'] );
+	}
 }

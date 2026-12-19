@@ -51,6 +51,11 @@ final class Config {
 	public const DEFAULT_EMERGENCY_FATAL_COOLDOWN = 60;
 
 	/**
+	 * Default slow-request threshold in ms (enabled by default; 0 or false disables).
+	 */
+	public const DEFAULT_SLOW_REQUEST_MS = 1500;
+
+	/**
 	 * Default memory peak warning threshold (% of memory_limit; 0 disables).
 	 */
 	public const DEFAULT_MEMORY_WARN_PERCENT = 80;
@@ -150,7 +155,7 @@ final class Config {
 	 * @param bool       $file_integrity_enabled    Whether the daily file integrity monitor is enabled.
 	 * @param bool       $mail_tracking             Whether outgoing `wp_mail_failed` tracking is enabled.
 	 * @param bool       $http_failures_enabled     Whether outbound `http_api_debug` failure tracking is enabled.
-	 * @param int        $slow_request_ms           Slow request threshold in ms (0 = disabled).
+	 * @param int        $slow_request_ms           Slow request threshold in ms (default 1500; 0 or false disables).
 	 * @param float      $slow_request_sample_rate  Slow request sampling rate (0-1).
 	 * @param int        $emergency_fatal_cooldown  Cooldown in seconds between emergency HTTP fatal reports (0 = disabled).
 	 * @param bool       $capture_runtime_errors    Whether non-fatal runtime PHP errors are captured via set_error_handler().
@@ -177,10 +182,10 @@ final class Config {
 		private readonly bool $vitals_enabled = true,
 		private readonly ?float $vitals_sample_rate = null,
 		private readonly string $vitals_exclude_capability = self::DEFAULT_VITALS_EXCLUDE_CAPABILITY,
-		private readonly bool $file_integrity_enabled = false,
+		private readonly bool $file_integrity_enabled = true,
 		private readonly bool $mail_tracking = true,
-		private readonly bool $http_failures_enabled = false,
-		private readonly int $slow_request_ms = 0,
+		private readonly bool $http_failures_enabled = true,
+		private readonly int $slow_request_ms = self::DEFAULT_SLOW_REQUEST_MS,
 		private readonly float $slow_request_sample_rate = 1.0,
 		private readonly int $emergency_fatal_cooldown = self::DEFAULT_EMERGENCY_FATAL_COOLDOWN,
 		private readonly bool $capture_runtime_errors = true,
@@ -266,10 +271,10 @@ final class Config {
 			self::to_bool( $values['vitals_enabled'] ?? true ),
 			self::to_rate( $values['vitals_sample_rate'] ?? null ),
 			self::to_capability( $values['vitals_exclude_capability'] ?? self::DEFAULT_VITALS_EXCLUDE_CAPABILITY ),
-			self::to_bool( $values['file_integrity_enabled'] ?? false ),
+			self::to_bool( $values['file_integrity_enabled'] ?? true ),
 			self::to_bool( $values['mail_tracking'] ?? true ),
-			self::to_bool( $values['http_failures_enabled'] ?? false ),
-			max( 0, is_numeric( $values['slow_request_ms'] ?? null ) ? (int) $values['slow_request_ms'] : 0 ),
+			self::to_bool( $values['http_failures_enabled'] ?? true ),
+			self::to_slow_request_ms( $values['slow_request_ms'] ?? null ),
 			self::to_rate( $values['slow_request_sample_rate'] ?? 1.0 ) ?? 1.0,
 			self::to_cooldown( $values['emergency_fatal_cooldown'] ?? self::DEFAULT_EMERGENCY_FATAL_COOLDOWN ),
 			self::to_bool( $values['capture_runtime_errors'] ?? true ),
@@ -286,6 +291,39 @@ final class Config {
 			self::to_memory_profiler_threshold_percent( $values['memory_profiler_threshold_percent'] ?? null ),
 			self::to_bool( $values['slow_query_explain'] ?? false )
 		);
+	}
+
+	/**
+	 * Normalizes `slow_request_ms`: defaults to `DEFAULT_SLOW_REQUEST_MS` (1500);
+	 * explicit `0`, `false`, `'0'`, `'false'`, `'off'`, or `'no'` disables it.
+	 *
+	 * @param mixed $value Raw configuration value.
+	 *
+	 * @return int
+	 */
+	private static function to_slow_request_ms( mixed $value ): int {
+		if ( null === $value || '' === $value ) {
+			return self::DEFAULT_SLOW_REQUEST_MS;
+		}
+		if ( false === $value ) {
+			return 0;
+		}
+		if ( is_string( $value ) ) {
+			$normalized = strtolower( trim( $value ) );
+			if ( in_array( $normalized, [ '0', 'false', 'off', 'no' ], true ) ) {
+				return 0;
+			}
+			if ( '' === $normalized ) {
+				return self::DEFAULT_SLOW_REQUEST_MS;
+			}
+
+			return is_numeric( $normalized ) ? max( 0, (int) $normalized ) : self::DEFAULT_SLOW_REQUEST_MS;
+		}
+		if ( is_int( $value ) || is_float( $value ) ) {
+			return max( 0, (int) $value );
+		}
+
+		return self::DEFAULT_SLOW_REQUEST_MS;
 	}
 
 	/**
@@ -461,10 +499,10 @@ final class Config {
 			'vitals_enabled'            => true,
 			'vitals_sample_rate'        => null,
 			'vitals_exclude_capability' => self::DEFAULT_VITALS_EXCLUDE_CAPABILITY,
-			'file_integrity_enabled'    => false,
+			'file_integrity_enabled'    => true,
 			'mail_tracking'             => true,
-			'http_failures_enabled'     => false,
-			'slow_request_ms'           => 0,
+			'http_failures_enabled'     => true,
+			'slow_request_ms'                   => self::DEFAULT_SLOW_REQUEST_MS,
 			'slow_request_sample_rate'          => 1.0,
 			'slow_query_explain'                => false,
 			'emergency_fatal_cooldown'  => self::DEFAULT_EMERGENCY_FATAL_COOLDOWN,

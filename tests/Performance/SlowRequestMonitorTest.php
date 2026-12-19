@@ -181,4 +181,21 @@ final class SlowRequestMonitorTest extends TestCase {
 			$GLOBALS['wpdb'] = $prev_wpdb;
 		}
 	}
+
+	public function test_defaults_to_1500ms_and_can_be_disabled_by_zero_or_false(): void {
+		self::assertSame( Config::DEFAULT_SLOW_REQUEST_MS, Config::from_array( [] )->slow_request_ms() );
+		self::assertSame( 1500, Config::from_array( [ 'slow_request_ms' => null ] )->slow_request_ms() );
+		self::assertSame( 800, Config::from_array( [ 'slow_request_ms' => 800 ] )->slow_request_ms() );
+		self::assertSame( 0, Config::from_array( [ 'slow_request_ms' => 0 ] )->slow_request_ms() );
+		self::assertSame( 0, Config::from_array( [ 'slow_request_ms' => false ] )->slow_request_ms() );
+		self::assertSame( 0, Config::from_array( [ 'slow_request_ms' => 'false' ] )->slow_request_ms() );
+		self::assertSame( 0, Config::from_array( [ 'slow_request_ms' => 'off' ] )->slow_request_ms() );
+
+		$_SERVER['REQUEST_TIME_FLOAT'] = 1000.0;
+		$client                        = $this->createMock( Client::class );
+		$client->expects( self::never() )->method( 'send_slow_requests' );
+
+		$disabled = new SlowRequestMonitor( Config::from_array( [ 'slow_request_ms' => false ] ), $client );
+		self::assertNull( $disabled->record( 1005.0 ) );
+	}
 }

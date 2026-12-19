@@ -88,6 +88,19 @@ class LogParser {
 		foreach ( $lines as $line ) {
 			$header = $this->match_wc_header( $line ) ?? $this->match_php_header( $line );
 
+			if ( null === $header ) {
+				$web_result = $this->match_webserver_header( $line );
+				if ( 'noise' === $web_result ) {
+					if ( null !== $current ) {
+						$entries[]   = $this->finish( $current, $trace_lines );
+						$current     = null;
+						$trace_lines = [];
+					}
+					continue;
+				}
+				$header = $web_result;
+			}
+
 			if ( null !== $header ) {
 				if ( null !== $current ) {
 					$entries[] = $this->finish( $current, $trace_lines );
@@ -184,6 +197,91 @@ class LogParser {
 			'stack_trace' => null,
 			'occurred_at' => $this->parse_iso_timestamp( $m['ts'] ),
 		];
+	}
+
+	/**
+	 * Matches Apache, LiteSpeed, cPanel/DirectAdmin, or Nginx critical/error lines
+	 * without a `PHP ...:` prefix (e.g. `.htaccess`, ModSecurity, FastCGI/upstream timeouts).
+	 * Returns `'noise'` for filtered 404/index-missing lines so they terminate any preceding
+	 * stack trace without emitting an error entry or leaking into the previous entry's trace.
+	 *
+	 * @param string $line One log line.
+	 *
+	 * @return array{level: string, message: string, file: null, line: null, stack_trace: null, occurred_at: string|null}|'noise'|null
+	 */
+	private function match_webserver_header( string $line ): array|string|null {
+		// Apache / LiteSpeed / DirectAdmin / cPanel error line.
+		if ( 1 === preg_match( '/^\[(?<ts>[^\]]+)\]\s+\[(?:[a-zA-Z0-9_.-]+:)?(?<level>emerg|alert|crit|error)\]\s*(?<rest>.*)$/i', $line, $m ) ) {
+			$occurred_at = $this->parse_timestamp( $m['ts'] );
+			if ( null === $occurred_at ) {
+				return null;
+			}
+
+			$message = (string) preg_replace( '/^(?:\[(?:pid|tid|client|host|remote)\s+[^\]]*\]\s*)+/i', '', trim( $m['rest'] ) );
+			$message = trim( (string) preg_replace( '/\s*\[client\s+[^\]]+\]\s*/i', ' ', $message ) );
+			$message = trim( (string) preg_replace( '/,\s*referer:\s*.*$/i', '', $message ) );
+
+			if ( self::is_webserver_noise( $message ) ) {
+				return 'noise';
+			}
+			if ( '' === $message ) {
+				return null;
+			}
+
+			$level = 'error' === strtolower( $m['level'] ) ? 'error' : 'critical';
+
+			return [
+				'level'       => $level,
+				'message'     => $message,
+				'file'        => null,
+				'line'        => null,
+				'stack_trace' => null,
+				'occurred_at' => $occurred_at,
+			];
+		}
+
+		// Nginx error line: YYYY/MM/DD HH:MM:SS [level] pid#tid: *cid message
+		if ( 1 === preg_match( '/^(?<ts>\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})\s+\[(?<level>emerg|alert|crit|error)\]\s+\d+#\d+:\s*(?:\*\d+\s+)?(?<rest>.*)$/i', $line, $m ) ) {
+			$dt          = DateTimeImmutable::createFromFormat( 'Y/m/d H:i:s', $m['ts'], new DateTimeZone( 'UTC' ) );
+			$occurred_at = false === $dt ? null : $dt->format( 'Y-m-d\TH:i:s.v\Z' );
+
+			$message = trim( (string) preg_replace( '/,\s*(?:client|server|request|upstream|host|referrer):\s*[^,]+/i', '', trim( $m['rest'] ) ) );
+
+			if ( self::is_webserver_noise( $message ) ) {
+				return 'noise';
+			}
+			if ( '' === $message ) {
+				return null;
+			}
+
+			$level = 'error' === strtolower( $m['level'] ) ? 'error' : 'critical';
+
+			return [
+				'level'       => $level,
+				'message'     => $message,
+				'file'        => null,
+				'line'        => null,
+				'stack_trace' => null,
+				'occurred_at' => $occurred_at,
+			];
+		}
+
+		return null;
+	}
+
+	/**
+	 * Returns true for routine 404/directory-index webserver error lines that create noise.
+	 *
+	 * @param string $message Cleaned webserver error message.
+	 *
+	 * @return bool
+	 */
+	private static function is_webserver_noise( string $message ): bool {
+		if ( str_contains( $message, 'File does not exist:' ) || str_contains( $message, 'AH00128:' ) || str_contains( $message, 'AH01276:' ) ) {
+			return true;
+		}
+
+		return 1 === preg_match( '/open\(\)\s+"[^"]+"\s+failed\s+\(2:\s+No such file or directory\)/i', $message );
 	}
 
 	/**
