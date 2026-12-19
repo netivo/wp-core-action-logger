@@ -29,6 +29,7 @@ use Netivo\Module\ActionLogger\Listeners\SettingsListener;
 use Netivo\Module\ActionLogger\Listeners\SystemListener;
 use Netivo\Module\ActionLogger\Listeners\UserListener;
 use Netivo\Module\ActionLogger\Listeners\WooCommerceListener;
+use Netivo\Module\ActionLogger\Performance\ExternalCallCollector;
 use Netivo\Module\ActionLogger\Performance\MemoryProfiler;
 use Netivo\Module\ActionLogger\Performance\MemoryProfilerRemoteConfig;
 use Netivo\Module\ActionLogger\Performance\ResourcePressureMonitor;
@@ -372,7 +373,8 @@ class Module {
 			( new ResourcePressureMonitor( $config, $this->error_dispatcher ) )->register();
 
 			$this->boot_vitals( $config );
-			( new SlowRequestMonitor( $config, $this->client, $this->vitals_collector ) )->register();
+			$external_calls = $config->slow_request_ms() > 0 ? new ExternalCallCollector( $config->endpoint() ) : null;
+			( new SlowRequestMonitor( $config, $this->client, $this->vitals_collector, $external_calls ) )->register();
 			$this->memory_profiler ??= new MemoryProfiler();
 			$this->memory_profiler->attach( $config, $this->client, $this->memory_profiler_remote, $this->vitals_collector );
 			$this->boot_admin();

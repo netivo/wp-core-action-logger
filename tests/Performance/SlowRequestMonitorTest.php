@@ -6,6 +6,7 @@ namespace Netivo\Module\ActionLogger\Tests\Performance;
 
 use Brain\Monkey\Functions;
 use Netivo\Module\ActionLogger\Config;
+use Netivo\Module\ActionLogger\Performance\ExternalCallCollector;
 use Netivo\Module\ActionLogger\Performance\SlowRequestMonitor;
 use Netivo\Module\ActionLogger\Tests\TestCase;
 use Netivo\Module\ActionLogger\Transport\Client;
@@ -102,5 +103,33 @@ final class SlowRequestMonitorTest extends TestCase {
 
 		$monitor = new SlowRequestMonitor( $config, $client );
 		self::assertNull( $monitor->record( 1002.0 ) );
+	}
+
+	public function test_attaches_external_http_summary_and_page_cache_headers_when_present(): void {
+		Functions\when( 'headers_list' )->justReturn( [ 'CF-Cache-Status: BYPASS' ] );
+		Functions\when( 'is_wp_error' )->justReturn( false );
+		Functions\when( 'wp_remote_retrieve_response_code' )->justReturn( 200 );
+
+		$_SERVER['REQUEST_TIME_FLOAT'] = 1000.0;
+		$_SERVER['REQUEST_URI']        = '/cart/';
+		$_SERVER['REQUEST_METHOD']     = 'GET';
+
+		$external = new ExternalCallCollector();
+		$external->on_pre_http_request( false, [ 'blocking' => true ], 'https://payments.example.com/status', 1000.1 );
+		$external->on_http_api_debug( [ 'response' => [ 'code' => 200 ] ], 'response', 'Requests', [], 'https://payments.example.com/status', 1000.6 );
+
+		$config = Config::from_array( [ 'slow_request_ms' => 500 ] );
+		$client = $this->createMock( Client::class );
+		$client->expects( self::once() )->method( 'send_slow_requests' )->willReturn( new DeliveryResult( DeliveryResult::DELIVERED ) );
+
+		$monitor = new SlowRequestMonitor( $config, $client, null, $external );
+		$sample  = $monitor->record( 1001.2 );
+
+		self::assertNotNull( $sample );
+		self::assertSame( 'BYPASS', $sample['page_cache_status'] );
+		self::assertSame( 'cloudflare', $sample['page_cache_backend'] );
+		self::assertIsArray( $sample['external_http'] );
+		self::assertSame( 1, $sample['external_http']['total_count'] );
+		self::assertSame( 500.0, $sample['external_http']['total_ms'] );
 	}
 }

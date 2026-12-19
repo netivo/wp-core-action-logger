@@ -49,14 +49,16 @@ class SlowRequestMonitor {
 	/**
 	 * SlowRequestMonitor constructor.
 	 *
-	 * @param Config               $config           Module configuration.
-	 * @param Client               $client           Ingestion API client.
-	 * @param VitalsCollector|null $vitals_collector Optional front-end collector for page_type classification.
+	 * @param Config                     $config           Module configuration.
+	 * @param Client                     $client           Ingestion API client.
+	 * @param VitalsCollector|null       $vitals_collector Optional front-end collector for page_type classification.
+	 * @param ExternalCallCollector|null $external_calls   Optional outbound HTTP call observer.
 	 */
 	public function __construct(
 		private readonly Config $config,
 		private readonly Client $client,
-		private readonly ?VitalsCollector $vitals_collector = null
+		private readonly ?VitalsCollector $vitals_collector = null,
+		private readonly ?ExternalCallCollector $external_calls = null
 	) {
 	}
 
@@ -67,6 +69,7 @@ class SlowRequestMonitor {
 	 */
 	public function register(): void {
 		if ( $this->config->slow_request_ms() > 0 ) {
+			$this->external_calls?->register();
 			add_action( 'shutdown', [ $this, 'run' ], 999 );
 		}
 	}
@@ -189,6 +192,17 @@ class SlowRequestMonitor {
 		$slow_queries = $this->slow_queries();
 		if ( [] !== $slow_queries ) {
 			$sample['slow_queries'] = $slow_queries;
+		}
+
+		$page_cache = PageCacheStatusNormalizer::from_headers();
+		if ( null !== $page_cache ) {
+			$sample['page_cache_status']  = $page_cache['status'];
+			$sample['page_cache_backend'] = $page_cache['backend'];
+		}
+
+		$external_http = $this->external_calls?->summary();
+		if ( null !== $external_http ) {
+			$sample['external_http'] = $external_http;
 		}
 
 		return $sample;

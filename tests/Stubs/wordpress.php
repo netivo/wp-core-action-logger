@@ -125,6 +125,7 @@ if ( ! class_exists( 'wpdb' ) ) {
 	 */
 	class wpdb {
 		public string $prefix = 'wp_';
+		public string $options = 'wp_options';
 		public string $last_error = '';
 		public string $last_query = '';
 		/** @var string[] */

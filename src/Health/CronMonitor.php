@@ -144,7 +144,7 @@ class CronMonitor {
 
 		$last_cron = get_option( self::LAST_CRON_OPTION, '' );
 
-		return [
+		$payload = [
 			'disable_wp_cron'      => defined( 'DISABLE_WP_CRON' ) && (bool) DISABLE_WP_CRON,
 			'last_cron_run_at'     => is_string( $last_cron ) && '' !== $last_cron ? $last_cron : null,
 			'cron_total_scheduled' => $cron['total'],
@@ -160,6 +160,39 @@ class CronMonitor {
 			'object_cache_backend' => $oc['backend'],
 			'reported_at'          => ( new DateTimeImmutable( '@' . $now ) )->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'c' ),
 		];
+
+		$this->attach_extended_snapshots( $payload, $now );
+
+		return $payload;
+	}
+
+	/**
+	 * Attaches payment health, database bloat, host metrics, and pending updates
+	 * when available. Each collector is isolated so one failure never affects the others.
+	 *
+	 * @param array<string, mixed> $payload Snapshot payload updated in place.
+	 * @param int                  $now     Current Unix timestamp.
+	 *
+	 * @return void
+	 */
+	private function attach_extended_snapshots( array &$payload, int $now ): void {
+		$collectors = [
+			'payment_health'  => static fn (): ?array => ( new PaymentHealthCollector() )->collect( $now ),
+			'db_stats'        => static fn (): ?array => ( new DbStatsCollector() )->collect( $now ),
+			'host_metrics'    => static fn (): ?array => ( new HostMetricsCollector() )->collect(),
+			'pending_updates' => static fn (): array => ( new PendingUpdatesCollector() )->collect(),
+		];
+
+		foreach ( $collectors as $key => $runner ) {
+			try {
+				$value = $runner();
+				if ( null !== $value ) {
+					$payload[ $key ] = $value;
+				}
+			} catch ( Throwable $e ) {
+				unset( $e );
+			}
+		}
 	}
 
 	/**
