@@ -74,6 +74,7 @@ return [
 | `mail_tracking` | `NETIVO_ACTION_LOGGER_MAIL_TRACKING` | `true` | Log `wp_mail_failed` errors (domains + redacted error metadata only) |
 | `http_failures_enabled` | `NETIVO_ACTION_LOGGER_HTTP_FAILURES_ENABLED` | `false` | Opt-in logger for external HTTP API 5xx / 429 / transport failures |
 | `slow_request_ms` | `NETIVO_ACTION_LOGGER_SLOW_REQUEST_MS` | `0` | Opt-in threshold (ms) for `Performance\SlowRequestMonitor` (`0` = disabled) |
+| `slow_query_explain` | `NETIVO_ACTION_LOGGER_SLOW_QUERY_EXPLAIN` | `false` | Opt-in read-only `EXPLAIN` plans on slow `SELECT` queries via `Performance\SqlExplainRunner` (requires `SAVEQUERIES` already active) |
 | `slow_request_sample_rate` | `NETIVO_ACTION_LOGGER_SLOW_REQUEST_SAMPLE_RATE` | `1.0` | Fraction (`0`–`1`) of slow requests sampled when `slow_request_ms > 0` |
 | `emergency_fatal_cooldown` | `NETIVO_ACTION_LOGGER_EMERGENCY_FATAL_COOLDOWN` | `60` | Minimum seconds between direct emergency HTTP fatal reports (`0` disables; `10`–`3600`) |
 | `capture_runtime_errors` | `NETIVO_ACTION_LOGGER_CAPTURE_RUNTIME_ERRORS` | `true` | Capture warnings, notices, deprecations and recoverable errors via `set_error_handler()` even when `error_reporting(0)` / `WP_DEBUG = false` |

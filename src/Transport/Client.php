@@ -9,6 +9,7 @@ namespace Netivo\Module\ActionLogger\Transport;
 
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Module;
+use Netivo\Module\ActionLogger\Performance\HookProfiler;
 use Netivo\Module\ActionLogger\Performance\MemoryProfilerRemoteConfig;
 use Throwable;
 use WP_Error;
@@ -155,6 +156,27 @@ class Client {
 	}
 
 	/**
+	 * Claims a pending on-demand hook profile request from the API.
+	 * Only called from WP-Cron, never while rendering a page.
+	 *
+	 * @return array{status: int, body: array<mixed>|null, error: string}
+	 */
+	public function claim_hook_profile(): array {
+		return $this->get_json( $this->config->hook_profile_endpoint() );
+	}
+
+	/**
+	 * Reports the result of an on-demand loopback hook profile run back to the API.
+	 *
+	 * @param array<string, mixed> $payload Serialized hook profile report payload.
+	 *
+	 * @return DeliveryResult
+	 */
+	public function report_hook_profile( array $payload ): DeliveryResult {
+		return $this->post_json( $this->config->hook_profile_report_endpoint(), $payload );
+	}
+
+	/**
 	 * Issues an authenticated blocking GET returning a decoded JSON map.
 	 *
 	 * @param string $endpoint Target endpoint URL.
@@ -268,6 +290,10 @@ class Client {
 				$memory_version = wp_remote_retrieve_header( $response, 'x-netivo-memory-config-version' );
 				if ( is_string( $memory_version ) && '' !== trim( $memory_version ) ) {
 					do_action( MemoryProfilerRemoteConfig::VERSION_SIGNAL_HOOK, trim( $memory_version ) );
+				}
+				$hook_profile_req = wp_remote_retrieve_header( $response, 'x-netivo-hook-profile-requested' );
+				if ( is_string( $hook_profile_req ) && '1' === trim( $hook_profile_req ) ) {
+					do_action( HookProfiler::REQUESTED_SIGNAL_HOOK );
 				}
 			} catch ( Throwable $e ) {
 				unset( $e );

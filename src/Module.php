@@ -30,6 +30,7 @@ use Netivo\Module\ActionLogger\Listeners\SystemListener;
 use Netivo\Module\ActionLogger\Listeners\UserListener;
 use Netivo\Module\ActionLogger\Listeners\WooCommerceListener;
 use Netivo\Module\ActionLogger\Performance\ExternalCallCollector;
+use Netivo\Module\ActionLogger\Performance\HookProfiler;
 use Netivo\Module\ActionLogger\Performance\MemoryProfiler;
 use Netivo\Module\ActionLogger\Performance\MemoryProfilerRemoteConfig;
 use Netivo\Module\ActionLogger\Performance\ResourcePressureMonitor;
@@ -312,6 +313,7 @@ class Module {
 				$this->collection_remote->unschedule();
 				$this->memory_profiler_remote->unschedule();
 				wp_clear_scheduled_hook( FileIntegrityMonitor::HOOK );
+				wp_clear_scheduled_hook( HookProfiler::HOOK );
 				$this->boot_vitals( $config );
 				$this->boot_admin();
 
@@ -377,6 +379,7 @@ class Module {
 			( new SlowRequestMonitor( $config, $this->client, $this->vitals_collector, $external_calls ) )->register();
 			$this->memory_profiler ??= new MemoryProfiler();
 			$this->memory_profiler->attach( $config, $this->client, $this->memory_profiler_remote, $this->vitals_collector );
+			( new HookProfiler() )->attach( $config, $this->client );
 			$this->boot_admin();
 		} catch ( Throwable $e ) {
 			// The host site must never break because of audit logging.

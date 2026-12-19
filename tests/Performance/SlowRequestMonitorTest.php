@@ -132,4 +132,53 @@ final class SlowRequestMonitorTest extends TestCase {
 		self::assertSame( 1, $sample['external_http']['total_count'] );
 		self::assertSame( 500.0, $sample['external_http']['total_ms'] );
 	}
+
+	public function test_attaches_explain_only_when_slow_query_explain_enabled(): void {
+		if ( ! defined( 'SAVEQUERIES' ) ) {
+			define( 'SAVEQUERIES', true );
+		}
+		Functions\when( 'headers_list' )->justReturn( [] );
+
+		$wpdb          = \Mockery::mock( \wpdb::class );
+		$wpdb->queries = [
+			[ "SELECT * FROM wp_postmeta WHERE meta_key = 'foo'", 0.15, 'test' ],
+		];
+		$wpdb->shouldReceive( 'get_results' )
+			->once()
+			->with( \Mockery::pattern( '/^EXPLAIN SELECT /' ), ARRAY_A )
+			->andReturn(
+				[
+					[
+						'table'         => 'wp_postmeta',
+						'type'          => 'ALL',
+						'key'           => null,
+						'possible_keys' => 'meta_key',
+						'rows'          => '1000',
+						'Extra'         => 'Using where',
+					],
+				]
+			);
+
+		$prev_wpdb       = $GLOBALS['wpdb'] ?? null;
+		$GLOBALS['wpdb'] = $wpdb;
+
+		try {
+			$_SERVER['REQUEST_TIME_FLOAT'] = 1000.0;
+			$_SERVER['REQUEST_URI']        = '/shop/';
+			$_SERVER['REQUEST_METHOD']     = 'GET';
+
+			$client = $this->createMock( Client::class );
+
+			$off_monitor = new SlowRequestMonitor( Config::from_array( [ 'slow_request_ms' => 500, 'slow_query_explain' => false ] ), $client );
+			$off_sample  = $off_monitor->build_sample( 900 );
+			self::assertArrayNotHasKey( 'explain', $off_sample['slow_queries'][0] );
+
+			$on_monitor = new SlowRequestMonitor( Config::from_array( [ 'slow_request_ms' => 500, 'slow_query_explain' => true ] ), $client );
+			$on_sample  = $on_monitor->build_sample( 900 );
+			self::assertArrayHasKey( 'explain', $on_sample['slow_queries'][0] );
+			self::assertTrue( $on_sample['slow_queries'][0]['explain']['full_table_scan'] );
+		} finally {
+			$GLOBALS['wpdb'] = $prev_wpdb;
+		}
+	}
 }

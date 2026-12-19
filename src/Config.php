@@ -109,7 +109,8 @@ final class Config {
 		'mail_tracking'             => 'NETIVO_ACTION_LOGGER_MAIL_TRACKING',
 		'http_failures_enabled'     => 'NETIVO_ACTION_LOGGER_HTTP_FAILURES_ENABLED',
 		'slow_request_ms'           => 'NETIVO_ACTION_LOGGER_SLOW_REQUEST_MS',
-		'slow_request_sample_rate'  => 'NETIVO_ACTION_LOGGER_SLOW_REQUEST_SAMPLE_RATE',
+		'slow_request_sample_rate'          => 'NETIVO_ACTION_LOGGER_SLOW_REQUEST_SAMPLE_RATE',
+		'slow_query_explain'                => 'NETIVO_ACTION_LOGGER_SLOW_QUERY_EXPLAIN',
 		'emergency_fatal_cooldown'  => 'NETIVO_ACTION_LOGGER_EMERGENCY_FATAL_COOLDOWN',
 		'capture_runtime_errors'    => 'NETIVO_ACTION_LOGGER_CAPTURE_RUNTIME_ERRORS',
 		'capture_db_errors'         => 'NETIVO_ACTION_LOGGER_CAPTURE_DB_ERRORS',
@@ -164,6 +165,7 @@ final class Config {
 	 * @param string[]|null $disabled_actions                  Local override of disabled action slugs (null defers to remote).
 	 * @param string|null   $memory_profiler_mode              Local override for memory profiler mode (`off`, `on_pressure`, `debug_window`, or null for remote).
 	 * @param int|null      $memory_profiler_threshold_percent Local override for memory profiler pressure threshold (40-99, or null for remote).
+	 * @param bool          $slow_query_explain                Opt-in safe EXPLAIN plans on slow SELECT queries.
 	 */
 	public function __construct(
 		private readonly string $api_url,
@@ -192,7 +194,8 @@ final class Config {
 		private readonly ?array $disabled_categories = null,
 		private readonly ?array $disabled_actions = null,
 		private readonly ?string $memory_profiler_mode = null,
-		private readonly ?int $memory_profiler_threshold_percent = null
+		private readonly ?int $memory_profiler_threshold_percent = null,
+		private readonly bool $slow_query_explain = false
 	) {
 	}
 
@@ -280,7 +283,8 @@ final class Config {
 			self::to_slug_list( $values['disabled_categories'] ?? null, true, EventPayload::CATEGORIES ),
 			self::to_slug_list( $values['disabled_actions'] ?? null, false ),
 			self::to_memory_profiler_mode( $values['memory_profiler_mode'] ?? null ),
-			self::to_memory_profiler_threshold_percent( $values['memory_profiler_threshold_percent'] ?? null )
+			self::to_memory_profiler_threshold_percent( $values['memory_profiler_threshold_percent'] ?? null ),
+			self::to_bool( $values['slow_query_explain'] ?? false )
 		);
 	}
 
@@ -461,7 +465,8 @@ final class Config {
 			'mail_tracking'             => true,
 			'http_failures_enabled'     => false,
 			'slow_request_ms'           => 0,
-			'slow_request_sample_rate'  => 1.0,
+			'slow_request_sample_rate'          => 1.0,
+			'slow_query_explain'                => false,
 			'emergency_fatal_cooldown'  => self::DEFAULT_EMERGENCY_FATAL_COOLDOWN,
 			'capture_runtime_errors'    => true,
 			'capture_db_errors'         => true,
@@ -719,6 +724,24 @@ final class Config {
 	}
 
 	/**
+	 * Full URL of the endpoint claiming a pending on-demand hook profile job.
+	 *
+	 * @return string
+	 */
+	public function hook_profile_endpoint(): string {
+		return $this->endpoint() . '/hook-profile';
+	}
+
+	/**
+	 * Full URL of the endpoint reporting an on-demand hook profile result.
+	 *
+	 * @return string
+	 */
+	public function hook_profile_report_endpoint(): string {
+		return $this->endpoint() . '/hook-profile/report';
+	}
+
+	/**
 	 * Full URL of the public Web Vitals beacon endpoint browsers post to.
 	 *
 	 * @return string
@@ -815,6 +838,15 @@ final class Config {
 	 */
 	public function slow_request_sample_rate(): float {
 		return $this->slow_request_sample_rate;
+	}
+
+	/**
+	 * Whether opt-in safe EXPLAIN plans should be collected on slow SELECT queries.
+	 *
+	 * @return bool
+	 */
+	public function slow_query_explain(): bool {
+		return $this->slow_query_explain;
 	}
 
 	/**

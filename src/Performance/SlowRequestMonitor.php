@@ -211,7 +211,7 @@ class SlowRequestMonitor {
 	/**
 	 * Extracts the top 3 slowest SQL shapes when SAVEQUERIES is already enabled.
 	 *
-	 * @return array<int, array{sql: string, elapsed_ms: float}>
+	 * @return array<int, array<string, mixed>>
 	 */
 	private function slow_queries(): array {
 		if ( ! defined( 'SAVEQUERIES' ) || ! SAVEQUERIES || ! isset( $GLOBALS['wpdb'] ) || ! $GLOBALS['wpdb'] instanceof wpdb ) {
@@ -224,17 +224,30 @@ class SlowRequestMonitor {
 			return [];
 		}
 
-		$items = [];
+		$raw = [];
 		foreach ( $wpdb->queries as $entry ) {
-			$items[] = [
-				'sql'        => $this->parameterize_sql( (string) $entry[0] ),
+			$raw[] = [
+				'sql'        => (string) $entry[0],
 				'elapsed_ms' => round( (float) $entry[1] * 1000, 2 ),
 			];
 		}
 
-		usort( $items, static fn ( array $a, array $b ): int => $b['elapsed_ms'] <=> $a['elapsed_ms'] );
+		usort( $raw, static fn ( array $a, array $b ): int => $b['elapsed_ms'] <=> $a['elapsed_ms'] );
+		$top = array_slice( $raw, 0, 3 );
 
-		return array_slice( $items, 0, 3 );
+		if ( $this->config->slow_query_explain() ) {
+			return ( new SqlExplainRunner() )->attach_explains( $top, SqlExplainRunner::MAX_EXPLAINS, SqlExplainRunner::MIN_QUERY_MS, $wpdb );
+		}
+
+		$items = [];
+		foreach ( $top as $entry ) {
+			$items[] = [
+				'sql'        => $this->parameterize_sql( $entry['sql'] ),
+				'elapsed_ms' => $entry['elapsed_ms'],
+			];
+		}
+
+		return $items;
 	}
 
 	/**
