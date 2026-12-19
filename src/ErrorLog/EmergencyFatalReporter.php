@@ -154,23 +154,33 @@ final class EmergencyFatalReporter {
 	private array $early_errors = [];
 
 	/**
+	 * Optional rich diagnostic context collector for fatal crashes.
+	 *
+	 * @var FatalContextCollector|null
+	 */
+	private ?FatalContextCollector $context_collector;
+
+	/**
 	 * EmergencyFatalReporter constructor.
 	 *
-	 * @param Config                                                                      $config   Module configuration.
-	 * @param (callable(string, array<string, mixed>, array<string, string>, int): bool)|null $sender   Optional HTTP sender override for unit tests.
-	 * @param string|null                                                                 $lock_dir Optional lock directory override for unit tests.
-	 * @param (callable(): int)|null                                                      $clock    Optional Unix-timestamp provider for unit tests.
+	 * @param Config                                                                      $config            Module configuration.
+	 * @param (callable(string, array<string, mixed>, array<string, string>, int): bool)|null $sender            Optional HTTP sender override for unit tests.
+	 * @param string|null                                                                 $lock_dir          Optional lock directory override for unit tests.
+	 * @param (callable(): int)|null                                                      $clock             Optional Unix-timestamp provider for unit tests.
+	 * @param FatalContextCollector|null                                                  $context_collector Optional diagnostic context collector for fatal crashes.
 	 */
 	public function __construct(
 		Config $config,
 		?callable $sender = null,
 		?string $lock_dir = null,
-		?callable $clock = null
+		?callable $clock = null,
+		?FatalContextCollector $context_collector = null
 	) {
-		$this->config   = $config;
-		$this->sender   = $sender;
-		$this->lock_dir = $lock_dir;
-		$this->clock    = $clock;
+		$this->config            = $config;
+		$this->sender            = $sender;
+		$this->lock_dir          = $lock_dir;
+		$this->clock             = $clock;
+		$this->context_collector = $context_collector;
 	}
 
 	/**
@@ -540,6 +550,10 @@ final class EmergencyFatalReporter {
 	 * @return ErrorPayload
 	 */
 	private function build_fatal_payload( array $error, string $stage ): ErrorPayload {
+		$metadata                       = ( $this->context_collector ?? new FatalContextCollector() )->collect();
+		$metadata['bootstrap_stage']    = $stage;
+		$metadata['emergency_delivery'] = true;
+
 		return ErrorPayload::create(
 			'runtime_fatal',
 			E_PARSE === $error['type'] ? 'parse' : 'fatal',
@@ -547,7 +561,7 @@ final class EmergencyFatalReporter {
 			(string) ( $error['file'] ?? '' ),
 			(int) ( $error['line'] ?? 0 ),
 			null,
-			$this->request_metadata( $stage )
+			$metadata
 		);
 	}
 

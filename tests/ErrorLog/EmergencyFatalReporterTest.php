@@ -236,4 +236,78 @@ final class EmergencyFatalReporterTest extends TestCase {
 			unset( $GLOBALS['wpdb'] );
 		}
 	}
+
+	public function test_early_fatal_timeout_attaches_rich_context_metadata(): void {
+		$saved_post    = $_POST;
+		$saved_server  = $_SERVER;
+		$saved_filters = $GLOBALS['wp_current_filter'] ?? null;
+		$saved_wpdb    = $GLOBALS['wpdb'] ?? null;
+
+		try {
+			Functions\when( 'wp_doing_cron' )->justReturn( false );
+			Functions\when( 'wp_doing_ajax' )->justReturn( true );
+			Functions\when( 'error_get_last' )->justReturn(
+				[
+					'type'    => E_ERROR,
+					'message' => 'Maximum execution time of 30 seconds exceeded',
+					'file'    => '/wp-includes/Requests/Transport/Curl.php',
+					'line'    => 120,
+				]
+			);
+
+			$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 30.2;
+			$_SERVER['REQUEST_URI']        = '/wp-admin/admin-ajax.php';
+			$_POST['action']               = 'import_catalog';
+			$GLOBALS['wp_current_filter']  = [ 'plugins_loaded', 'wp_ajax_import_catalog', 'shutdown' ];
+
+			$wpdb              = new \stdClass();
+			$wpdb->num_queries = 87;
+			$wpdb->last_query  = "SELECT * FROM wp_options WHERE option_name = 'catalog_state'";
+			$GLOBALS['wpdb']   = $wpdb;
+
+			$collector = new \Netivo\Module\ActionLogger\ErrorLog\FatalContextCollector();
+			$collector->on_http_request_args( [ 'method' => 'GET' ], 'https://feed.example.com/items.xml?key=secret' );
+
+			$sent   = [];
+			$sender = static function ( string $endpoint, array $body ) use ( &$sent ): bool {
+				$sent[] = [ 'endpoint' => $endpoint, 'body' => $body ];
+
+				return true;
+			};
+
+			$reporter = new EmergencyFatalReporter(
+				$this->active_config(),
+				$sender,
+				$this->lock_dir,
+				static fn (): int => 1_700_000_000,
+				$collector
+			);
+			$reporter->handle_early_shutdown();
+
+			self::assertCount( 1, $sent );
+			$meta = $sent[0]['body']['errors'][0]['metadata'];
+			self::assertSame( 'pre_boot', $meta['bootstrap_stage'] );
+			self::assertTrue( $meta['emergency_delivery'] );
+			self::assertSame( 'plugins_loaded → wp_ajax_import_catalog', $meta['active_hooks'] );
+			self::assertSame( 'import_catalog', $meta['ajax_action'] );
+			self::assertSame( 87, $meta['db_queries'] );
+			self::assertSame( 'SELECT * FROM wp_options WHERE option_name = ?', $meta['last_query'] );
+			self::assertArrayHasKey( 'max_execution_time', $meta );
+			self::assertGreaterThanOrEqual( 29000, $meta['elapsed_ms'] );
+			self::assertStringStartsWith( 'GET feed.example.com/items.xml (', $meta['http_in_flight'] );
+		} finally {
+			$_POST   = $saved_post;
+			$_SERVER = $saved_server;
+			if ( null === $saved_filters ) {
+				unset( $GLOBALS['wp_current_filter'] );
+			} else {
+				$GLOBALS['wp_current_filter'] = $saved_filters;
+			}
+			if ( null === $saved_wpdb ) {
+				unset( $GLOBALS['wpdb'] );
+			} else {
+				$GLOBALS['wpdb'] = $saved_wpdb;
+			}
+		}
+	}
 }

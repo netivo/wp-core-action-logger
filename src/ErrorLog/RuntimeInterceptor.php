@@ -135,12 +135,14 @@ final class RuntimeInterceptor {
 	 *                                                        local DB queue (no HTTP) when WordPress is about to `wp_die()`.
 	 * @param EmergencyFatalReporter|null $emergency_reporter Optional rate-limited direct HTTP fatal reporter.
 	 * @param bool                        $capture_non_fatal  Whether to register `set_error_handler()` for warnings, notices and deprecations.
+	 * @param FatalContextCollector|null  $context_collector  Optional rich diagnostic context collector for fatals and exceptions.
 	 */
 	public function __construct(
 		private readonly ErrorSink $sink,
 		private readonly array $emergency_flush = [],
 		private readonly ?EmergencyFatalReporter $emergency_reporter = null,
-		private readonly bool $capture_non_fatal = true
+		private readonly bool $capture_non_fatal = true,
+		private readonly ?FatalContextCollector $context_collector = null
 	) {
 	}
 
@@ -304,8 +306,17 @@ final class RuntimeInterceptor {
 			(string) ( $error['file'] ?? '' ),
 			(int) ( $error['line'] ?? 0 ),
 			null,
-			self::request_metadata()
+			$this->fatal_metadata()
 		);
+	}
+
+	/**
+	 * Collects rich fatal diagnostic metadata from the injected or fresh collector.
+	 *
+	 * @return array<string, mixed>
+	 */
+	private function fatal_metadata(): array {
+		return ( $this->context_collector ?? new FatalContextCollector() )->collect();
 	}
 
 	/**
@@ -348,7 +359,7 @@ final class RuntimeInterceptor {
 					$exception->getFile(),
 					$exception->getLine(),
 					self::safe_trace( $exception ),
-					self::request_metadata()
+					$this->fatal_metadata()
 				);
 				$this->last_fatal_payload = $payload;
 				$this->dispatch_payload( $payload );

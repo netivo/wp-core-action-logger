@@ -560,6 +560,90 @@ final class RuntimeInterceptorTest extends TestCase {
 		$interceptor->flush_non_fatal_errors();
 	}
 
+	public function test_fatal_timeout_includes_rich_context_while_non_fatal_stays_lightweight(): void {
+		$saved_post    = $_POST;
+		$saved_server  = $_SERVER;
+		$saved_filters = $GLOBALS['wp_current_filter'] ?? null;
+		$saved_wpdb    = $GLOBALS['wpdb'] ?? null;
+
+		try {
+			Functions\when( 'wp_parse_url' )->alias( 'parse_url' );
+			Functions\when( 'wp_doing_cron' )->justReturn( false );
+			Functions\when( 'wp_doing_ajax' )->justReturn( true );
+
+			$_SERVER['REQUEST_TIME_FLOAT'] = microtime( true ) - 30.1;
+			$_SERVER['REQUEST_URI']        = '/wp-admin/admin-ajax.php';
+			$_POST['action']               = 'slow_sync_job';
+			$GLOBALS['wp_current_filter']  = [ 'init', 'wp_ajax_slow_sync_job', 'shutdown' ];
+
+			$wpdb              = new \stdClass();
+			$wpdb->num_queries = 1500;
+			$wpdb->last_query  = "SELECT * FROM wp_postmeta WHERE post_id = 42 AND meta_key = 'sync_lock'";
+			$GLOBALS['wpdb']   = $wpdb;
+
+			$collector = new \Netivo\Module\ActionLogger\ErrorLog\FatalContextCollector();
+			$collector->on_http_request_args( [ 'method' => 'POST' ], 'https://remote.example.com/hook?secret=xyz' );
+
+			$captured = [];
+			$sink     = Mockery::mock( ErrorSink::class );
+			$sink->shouldReceive( 'dispatch' )->twice()->with(
+				Mockery::on(
+					function ( ErrorPayload $payload ) use ( &$captured ): bool {
+						$captured[] = $payload->to_array();
+
+						return true;
+					}
+				)
+			);
+
+			Functions\when( 'error_get_last' )->justReturn(
+				[
+					'type'    => E_ERROR,
+					'message' => 'Maximum execution time of 30 seconds exceeded',
+					'file'    => '/wp-includes/class-wpdb.php',
+					'line'    => 2345,
+				]
+			);
+
+			$interceptor = new RuntimeInterceptor( $sink, [], null, true, $collector );
+			$interceptor->handle_error( E_WARNING, 'Minor warning', '/app/a.php', 5 );
+			$interceptor->handle_fatal();
+
+			$by_source = [];
+			foreach ( $captured as $entry ) {
+				$by_source[ $entry['source'] ] = $entry;
+			}
+
+			self::assertArrayHasKey( 'runtime_fatal', $by_source );
+			$fatal_meta = $by_source['runtime_fatal']['metadata'];
+			self::assertSame( 'init → wp_ajax_slow_sync_job', $fatal_meta['active_hooks'] );
+			self::assertSame( 'slow_sync_job', $fatal_meta['ajax_action'] );
+			self::assertSame( 1500, $fatal_meta['db_queries'] );
+			self::assertSame( 'SELECT * FROM wp_postmeta WHERE post_id = ? AND meta_key = ?', $fatal_meta['last_query'] );
+			self::assertArrayHasKey( 'max_execution_time', $fatal_meta );
+			self::assertGreaterThanOrEqual( 29000, $fatal_meta['elapsed_ms'] );
+			self::assertStringStartsWith( 'POST remote.example.com/hook (', $fatal_meta['http_in_flight'] );
+
+			self::assertArrayHasKey( 'runtime_error', $by_source );
+			$warn_meta = $by_source['runtime_error']['metadata'];
+			self::assertArrayNotHasKey( 'last_query', $warn_meta );
+			self::assertArrayNotHasKey( 'active_hooks', $warn_meta );
+		} finally {
+			$_POST   = $saved_post;
+			$_SERVER = $saved_server;
+			if ( null === $saved_filters ) {
+				unset( $GLOBALS['wp_current_filter'] );
+			} else {
+				$GLOBALS['wp_current_filter'] = $saved_filters;
+			}
+			if ( null === $saved_wpdb ) {
+				unset( $GLOBALS['wpdb'] );
+			} else {
+				$GLOBALS['wpdb'] = $saved_wpdb;
+			}
+		}
+	}
+
 	private static function authenticate( mixed $user, string $login, string $password ): never {
 		throw new RuntimeException( 'denied ' . strlen( $login . $password ) . ( null === $user ? '' : 'u' ) );
 	}
