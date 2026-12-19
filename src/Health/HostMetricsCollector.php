@@ -168,7 +168,7 @@ class HostMetricsCollector {
 			return null;
 		}
 		$path = (string) ABSPATH;
-		if ( ! self::path_allowed_by_open_basedir( $path ) ) {
+		if ( ! self::path_allowed_by_open_basedir( $path ) || ! is_dir( $path ) ) {
 			return null;
 		}
 
