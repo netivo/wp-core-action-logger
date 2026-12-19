@@ -9,6 +9,7 @@ use Brain\Monkey\Functions;
 use Mockery;
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Tests\TestCase;
+use Netivo\Module\ActionLogger\Vitals\BotClassifier;
 use Netivo\Module\ActionLogger\Vitals\Collector;
 use Netivo\Module\ActionLogger\Vitals\RemoteConfig;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -255,5 +256,24 @@ final class CollectorTest extends TestCase {
 				'capture_js_errors' => true,
 			]
 		)->enqueue_admin();
+	}
+
+	public function test_skips_known_bots_unless_filter_allows(): void {
+		$prev                       = $_SERVER['HTTP_USER_AGENT'] ?? null;
+		$_SERVER['HTTP_USER_AGENT'] = 'meta-externalagent/1.1';
+		BotClassifier::reset_cache();
+		try {
+			self::assertNull( $this->collector()->settings() );
+
+			Filters\expectApplied( Collector::BOT_FILTER )->once()->with( true, 'meta_external_agent' )->andReturn( false );
+			self::assertNotNull( $this->collector()->settings() );
+		} finally {
+			if ( null === $prev ) {
+				unset( $_SERVER['HTTP_USER_AGENT'] );
+			} else {
+				$_SERVER['HTTP_USER_AGENT'] = $prev;
+			}
+			BotClassifier::reset_cache();
+		}
 	}
 }

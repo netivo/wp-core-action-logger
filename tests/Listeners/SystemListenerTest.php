@@ -174,4 +174,49 @@ final class SystemListenerTest extends ListenerTestCase {
 		self::assertSame( [ 'type' => 'database', 'title' => 'WordPress Database' ], $event['entity'] );
 		self::assertSame( [ 'db_version' => [ 'old' => '57155', 'new' => '58975' ] ], $event['changes'] );
 	}
+
+	public function test_logs_zip_overwrite_as_update_and_captures_install_source(): void {
+		Functions\when( 'wp_parse_url' )->alias( 'parse_url' );
+		$this->fire( 'upgrader_pre_download', false, '/tmp/woocommerce-9.5.0.zip' );
+		$this->fire( 'upgrader_pre_install', true, [ 'action' => 'install', 'type' => 'plugin' ] );
+
+		$upgrader                  = new Plugin_Upgrader();
+		$upgrader->new_plugin_data = [ 'Name' => 'WooCommerce', 'Version' => '9.5.0' ];
+		$upgrader->result          = [ 'destination_name' => 'woocommerce' ];
+		$this->fire( 'upgrader_process_complete', $upgrader, [ 'type' => 'plugin', 'action' => 'install' ] );
+
+		$overwrite = $this->last();
+		self::assertSame( 'plugin_updated', $overwrite['action'] );
+		self::assertSame( [ 'version' => [ 'old' => '9.4.0', 'new' => '9.5.0' ] ], $overwrite['changes'] );
+		self::assertSame( 'upload', $overwrite['metadata']['source'] );
+
+		$this->fire( 'upgrader_pre_download', false, 'https://downloads.wordpress.org/plugin/akismet.5.3.zip' );
+		$fresh                  = new Plugin_Upgrader();
+		$fresh->new_plugin_data = [ 'Name' => 'Akismet', 'Version' => '5.3' ];
+		$fresh->result          = [ 'destination_name' => 'akismet' ];
+		$this->fire( 'upgrader_process_complete', $fresh, [ 'type' => 'plugin', 'action' => 'install' ] );
+
+		self::assertSame( 'plugin_installed', $this->last()['action'] );
+		self::assertSame( 'wporg', $this->last()['metadata']['source'] );
+	}
+
+	public function test_logs_customizer_saved_setting_ids_without_values(): void {
+		$manager = new class() {
+			/** @return array<string, string> */
+			public function unsanitized_post_values(): array {
+				return [
+					'blogname'     => 'Secret Draft Title',
+					'custom_css'   => 'body { color: red; }',
+				];
+			}
+		};
+
+		$this->fire( 'customize_save_after', $manager );
+
+		$event = $this->last();
+		self::assertSame( 'settings', $event['category'] );
+		self::assertSame( 'customizer_saved', $event['action'] );
+		self::assertSame( [ 'blogname', 'custom_css' ], $event['metadata']['setting_ids'] );
+		self::assertStringNotContainsString( 'Secret Draft Title', (string) json_encode( $event ) );
+	}
 }

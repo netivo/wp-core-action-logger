@@ -85,4 +85,16 @@ final class SettingsListenerTest extends ListenerTestCase {
 
 		self::assertSame( [], $this->sink->events );
 	}
+
+	public function test_suppresses_non_critical_option_writes_during_plugin_activation(): void {
+		$this->fire( 'activate_plugin' );
+		$this->fire( 'updated_option', 'blogdescription', 'old', 'new' );
+		$this->fire( 'updated_option', 'siteurl', 'https://a.example', 'https://evil.example' );
+		$this->fire( 'activated_plugin' );
+		$this->fire( 'updated_option', 'blogdescription', 'new', 'after' );
+
+		self::assertCount( 2, $this->sink->events );
+		self::assertSame( 'siteurl', $this->sink->events[0]->entity()['title'] );
+		self::assertSame( 'blogdescription', $this->sink->events[1]->entity()['title'] );
+	}
 }

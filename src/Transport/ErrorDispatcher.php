@@ -163,7 +163,7 @@ class ErrorDispatcher implements ErrorSink {
 
 		if ( [] !== $report['failed'] ) {
 			$failed = array_intersect_key( $errors, array_flip( $report['failed'] ) );
-			$this->queue->push( array_values( $failed ), $report['result']->error() );
+			$this->queue->push( array_values( $failed ), $report['result']->error(), $report['result']->retry_after() );
 			$this->status->record_failure( $report['result'] );
 		}
 

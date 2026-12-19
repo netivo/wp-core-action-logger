@@ -136,4 +136,13 @@ final class QueueTest extends TestCase {
 		self::assertSame( 3, $this->queue->drop_exhausted( 20 ) );
 		self::assertSame( 'DELETE FROM `wp_nt_action_log_queue` WHERE attempts >= 20', $this->db->queries[2] );
 	}
+
+	public function test_push_and_release_honor_retry_after_floor(): void {
+		$this->db->results['get_var'] = [ '1' ];
+		$this->queue->push( [ [ 'action' => 'wp_login', 'severity' => 'info' ] ], 'HTTP 429', 180 );
+		self::assertStringContainsString( 'next_attempt_at', $this->db->queries[0] );
+
+		$this->queue->release( [ 7, 8 ], 'HTTP 429', 180 );
+		self::assertStringContainsString( 'GREATEST(180, LEAST(3600, 60 * POW(2, LEAST(attempts, 6))))', $this->db->queries[2] );
+	}
 }

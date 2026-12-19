@@ -144,27 +144,35 @@ class Queue {
 	/**
 	 * Stores events for a later delivery attempt.
 	 *
-	 * @param array<int, array<string, mixed>> $events     Serialized events (EventPayload::to_array()).
-	 * @param string                           $last_error Why delivery failed, if it was attempted.
+	 * @param array<int, array<string, mixed>> $events              Serialized events (EventPayload::to_array()).
+	 * @param string                           $last_error          Why delivery failed, if it was attempted.
+	 * @param int|null                         $retry_after_seconds Optional server `Retry-After` delay in seconds.
 	 *
 	 * @return int Number of stored events.
 	 */
-	public function push( array $events, string $last_error = '' ): int {
-		$rows   = [];
-		$values = [];
-		$now    = gmdate( 'Y-m-d H:i:s' );
-		$error  = '' === $last_error ? null : substr( $last_error, 0, 1000 );
+	public function push( array $events, string $last_error = '', ?int $retry_after_seconds = null ): int {
+		$rows        = [];
+		$values      = [];
+		$now_ts      = time();
+		$now         = gmdate( 'Y-m-d H:i:s', $now_ts );
+		$error       = '' === $last_error ? null : substr( $last_error, 0, 1000 );
+		$next_at     = ( null !== $retry_after_seconds && $retry_after_seconds > 0 )
+			? gmdate( 'Y-m-d H:i:s', $now_ts + min( self::MAX_BACKOFF, max( 1, $retry_after_seconds ) ) )
+			: null;
 
 		foreach ( $events as $event ) {
 			$json = wp_json_encode( $event );
 			if ( false === $json ) {
 				continue;
 			}
-			$rows[]   = '(%s, %d, %d, %s, ' . ( null === $error ? 'NULL' : '%s' ) . ')';
+			$rows[]   = ( null === $next_at ? '(%s, %d, %d, %s, ' : '(%s, %d, %d, %s, %s, ' ) . ( null === $error ? 'NULL' : '%s' ) . ')';
 			$values[] = $json;
 			$values[] = self::priority_of( $event );
 			$values[] = null === $error ? 0 : 1;
 			$values[] = $now;
+			if ( null !== $next_at ) {
+				$values[] = $next_at;
+			}
 			if ( null !== $error ) {
 				$values[] = $error;
 			}
@@ -174,7 +182,10 @@ class Queue {
 			return 0;
 		}
 
-		$sql = 'INSERT INTO %i (event_payload, priority, attempts, created_at, last_error) VALUES ' . implode( ', ', $rows );
+		$columns = null === $next_at
+			? '(event_payload, priority, attempts, created_at, last_error)'
+			: '(event_payload, priority, attempts, created_at, next_attempt_at, last_error)';
+		$sql     = "INSERT INTO %i {$columns} VALUES " . implode( ', ', $rows );
 		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders are built above and filled by prepare().
 		$this->db->query( $this->db->prepare( $sql, $this->table(), ...$values ) );
 
@@ -239,20 +250,39 @@ class Queue {
 
 	/**
 	 * Records a failed attempt and schedules the next one with exponential backoff
-	 * (1, 2, 4 ... minutes, capped at MAX_BACKOFF).
+	 * (1, 2, 4 ... minutes, capped at MAX_BACKOFF), honoring `Retry-After` when larger.
 	 *
-	 * @param int[]  $ids   Row IDs.
-	 * @param string $error Failure reason.
+	 * @param int[]    $ids                 Row IDs.
+	 * @param string   $error               Failure reason.
+	 * @param int|null $retry_after_seconds Optional server `Retry-After` delay in seconds.
 	 *
 	 * @return void
 	 */
-	public function release( array $ids, string $error ): void {
+	public function release( array $ids, string $error, ?int $retry_after_seconds = null ): void {
 		$ids = array_values( array_filter( array_map( 'intval', $ids ) ) );
 		if ( [] === $ids ) {
 			return;
 		}
 
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+		if ( null !== $retry_after_seconds && $retry_after_seconds > 0 ) {
+			$floor = min( self::MAX_BACKOFF, max( 1, $retry_after_seconds ) );
+			$this->db->query(
+				$this->db->prepare(
+					// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- only %d placeholders are interpolated.
+					"UPDATE %i SET attempts = attempts + 1, last_error = %s, next_attempt_at = DATE_ADD(%s, INTERVAL GREATEST(%d, LEAST(%d, 60 * POW(2, LEAST(attempts, 6)))) SECOND) WHERE id IN ({$placeholders})",
+					$this->table(),
+					substr( $error, 0, 1000 ),
+					gmdate( 'Y-m-d H:i:s' ),
+					$floor,
+					self::MAX_BACKOFF,
+					...$ids
+				)
+			);
+
+			return;
+		}
+
 		$this->db->query(
 			$this->db->prepare(
 				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- only %d placeholders are interpolated.

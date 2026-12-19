@@ -10,6 +10,7 @@ use Netivo\Module\ActionLogger\Performance\SlowRequestMonitor;
 use Netivo\Module\ActionLogger\Tests\TestCase;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\DeliveryResult;
+use Netivo\Module\ActionLogger\Vitals\BotClassifier;
 
 final class SlowRequestMonitorTest extends TestCase {
 	/** @var array<string, mixed> */
@@ -46,6 +47,7 @@ final class SlowRequestMonitorTest extends TestCase {
 
 	protected function tearDown(): void {
 		$_SERVER = $this->server;
+		BotClassifier::reset_cache();
 		parent::tearDown();
 	}
 
@@ -84,5 +86,21 @@ final class SlowRequestMonitorTest extends TestCase {
 		// Rate cap reached -> ignored.
 		$this->transients[ SlowRequestMonitor::RATE_CAP_TRANSIENT ] = SlowRequestMonitor::RATE_CAP_PER_MINUTE;
 		self::assertNull( $monitor->record( 1003.0 ) );
+	}
+
+	public function test_skips_slow_frontend_requests_from_known_bots(): void {
+		Functions\when( 'wp_doing_cron' )->justReturn( false );
+		$_SERVER['REQUEST_TIME_FLOAT'] = 1000.0;
+		$_SERVER['REQUEST_URI']        = '/shop/';
+		$_SERVER['REQUEST_METHOD']     = 'GET';
+		$_SERVER['HTTP_USER_AGENT']    = 'Mozilla/5.0 (compatible; AhrefsBot/7.0)';
+		BotClassifier::reset_cache();
+
+		$config = Config::from_array( [ 'slow_request_ms' => 500 ] );
+		$client = $this->createMock( Client::class );
+		$client->expects( self::never() )->method( 'send_slow_requests' );
+
+		$monitor = new SlowRequestMonitor( $config, $client );
+		self::assertNull( $monitor->record( 1002.0 ) );
 	}
 }

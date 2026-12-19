@@ -47,6 +47,21 @@ class SystemListener extends AbstractListener {
 	private array $deleting_plugins = [];
 
 	/**
+	 * Package source inferred from `upgrader_pre_download` (`wporg`, `upload`, or `unknown`).
+	 *
+	 * @var string|null
+	 */
+	private ?string $download_source = null;
+
+	/**
+	 * Installed versions snapshot taken before an `install` action so ZIP overwrites
+	 * ("Replace current with uploaded") are logged as updates rather than fresh installs.
+	 *
+	 * @var array<string, array<string, string>>
+	 */
+	private array $installed_before = [];
+
+	/**
 	 * Hooks the listener into WordPress.
 	 *
 	 * @return void
@@ -61,11 +76,13 @@ class SystemListener extends AbstractListener {
 		$this->on( 'deleted_plugin', 'plugin_deleted', 10, 2 );
 		$this->on( 'switch_theme', 'theme_switched', 10, 3 );
 		$this->on( 'deleted_theme', 'theme_deleted', 10, 2 );
+		$this->observe( 'upgrader_pre_download', 'before_download', 10, 2 );
 		$this->observe( 'upgrader_pre_install', 'before_install', 10, 2 );
 		$this->on( 'upgrader_process_complete', 'upgrade_completed', 10, 2 );
 		$this->on( '_core_updated_successfully', 'core_updated' );
 		$this->on( 'wp_upgrade', 'db_upgraded', 10, 2 );
 		$this->on( 'wp_ajax_edit-theme-plugin-file', 'file_editor_saved', 1 );
+		$this->on( 'customize_save_after', 'customizer_saved', 10, 1 );
 	}
 
 	/**
@@ -185,6 +202,19 @@ class SystemListener extends AbstractListener {
 	}
 
 	/**
+	 * Classifies the package source (`wporg`, `upload`, or `unknown`) without storing raw URLs/paths.
+	 *
+	 * @param mixed $reply   Filter reply value (unchanged by `observe()`).
+	 * @param mixed $package Package URL or local ZIP path.
+	 *
+	 * @return void
+	 */
+	public function before_download( mixed $reply, mixed $package = '' ): void {
+		unset( $reply );
+		$this->download_source = self::classify_package_source( is_string( $package ) ? $package : '' );
+	}
+
+	/**
 	 * Records the installed version of a plugin or theme before it is replaced.
 	 *
 	 * @param mixed                $response   Filter value (unchanged).
@@ -193,11 +223,34 @@ class SystemListener extends AbstractListener {
 	 * @return void
 	 */
 	public function before_install( mixed $response, array $hook_extra = [] ): void {
+		unset( $response );
 		if ( isset( $hook_extra['plugin'] ) && is_string( $hook_extra['plugin'] ) ) {
 			$this->versions_before[ 'plugin:' . $hook_extra['plugin'] ] = (string) ( $this->plugin_data( $hook_extra['plugin'] )['Version'] ?? '' );
 		}
 		if ( isset( $hook_extra['theme'] ) && is_string( $hook_extra['theme'] ) ) {
 			$this->versions_before[ 'theme:' . $hook_extra['theme'] ] = (string) wp_get_theme( $hook_extra['theme'] )->get( 'Version' );
+		}
+
+		if ( 'install' !== ( $hook_extra['action'] ?? '' ) ) {
+			return;
+		}
+
+		$type = $hook_extra['type'] ?? '';
+		if ( 'plugin' === $type || '' === $type ) {
+			$plugins = [];
+			if ( function_exists( 'get_plugins' ) ) {
+				foreach ( get_plugins() as $file => $data ) {
+					$plugins[ $this->plugin_slug( (string) $file ) ] = (string) ( $data['Version'] ?? '' );
+				}
+			}
+			$this->installed_before['plugin'] = $plugins;
+		}
+		if ( 'theme' === $type && function_exists( 'wp_get_themes' ) ) {
+			$themes = [];
+			foreach ( wp_get_themes() as $stylesheet => $theme ) {
+				$themes[ (string) $stylesheet ] = (string) $theme->get( 'Version' );
+			}
+			$this->installed_before['theme'] = $themes;
 		}
 	}
 
@@ -324,6 +377,53 @@ class SystemListener extends AbstractListener {
 	}
 
 	/**
+	 * Customizer save (`customize_save_after`): records changed setting IDs only, never values.
+	 *
+	 * @param mixed $manager `WP_Customize_Manager` instance (or test double exposing `unsanitized_post_values()`).
+	 *
+	 * @return void
+	 */
+	public function customizer_saved( mixed $manager ): void {
+		if ( ! is_object( $manager ) || ! method_exists( $manager, 'unsanitized_post_values' ) ) {
+			return;
+		}
+
+		$raw = $manager->unsanitized_post_values();
+		if ( ! is_array( $raw ) || [] === $raw ) {
+			return;
+		}
+
+		$ids = [];
+		foreach ( array_keys( $raw ) as $key ) {
+			$clean = (string) preg_replace( '/[^a-zA-Z0-9_\-.\[\]]/', '', (string) $key );
+			if ( '' !== $clean ) {
+				$ids[] = substr( $clean, 0, 120 );
+			}
+		}
+
+		$ids = array_values( array_unique( $ids ) );
+		sort( $ids );
+		if ( [] === $ids ) {
+			return;
+		}
+
+		$this->log(
+			'settings',
+			'customizer_saved',
+			[
+				'type'  => 'customizer',
+				'title' => 'Customizer',
+				'slug'  => 'customizer',
+			],
+			null,
+			[
+				'setting_ids' => array_slice( $ids, 0, 50 ),
+				'count'       => count( $ids ),
+			]
+		);
+	}
+
+	/**
 	 * Logs an update of one plugin or theme.
 	 *
 	 * @param string               $type        `plugin` or `theme`.
@@ -347,7 +447,7 @@ class SystemListener extends AbstractListener {
 	}
 
 	/**
-	 * Logs a newly installed plugin or theme.
+	 * Logs a newly installed plugin or theme (or an update when overwriting an existing install).
 	 *
 	 * @param WP_Upgrader $upgrader Upgrader instance.
 	 * @param string      $type     `plugin` or `theme`.
@@ -361,20 +461,74 @@ class SystemListener extends AbstractListener {
 		} elseif ( $upgrader instanceof Theme_Upgrader ) {
 			$data = $upgrader->new_theme_data;
 		}
-		$slug = is_array( $upgrader->result ) ? (string) $upgrader->result['destination_name'] : '';
+		$slug        = is_array( $upgrader->result ) ? (string) $upgrader->result['destination_name'] : '';
+		$new_version = isset( $data['Version'] ) ? (string) $data['Version'] : '';
+		$source      = $this->download_source ?? 'unknown';
+		$before      = $this->installed_before[ $type ] ?? [];
 
-		$this->log(
-			'system',
-			$type . '_installed',
-			[
-				'type'  => $type,
-				'title' => (string) ( $data['Name'] ?? $slug ),
-				'slug'  => $slug,
-			],
-			null,
-			isset( $data['Version'] ) ? [ 'version' => (string) $data['Version'] ] : [],
-			'warning'
-		);
+		$this->download_source = null;
+		unset( $this->installed_before[ $type ] );
+
+		$entity = [
+			'type'  => $type,
+			'title' => (string) ( $data['Name'] ?? $slug ),
+			'slug'  => $slug,
+		];
+
+		// A ZIP replacing an already-installed plugin/theme is an update, not a new install.
+		if ( '' !== $slug && array_key_exists( $slug, $before ) ) {
+			$old_version = $before[ $slug ];
+			$metadata    = 'unknown' !== $source ? [ 'source' => $source ] : [];
+			$this->log(
+				'system',
+				$type . '_updated',
+				$entity,
+				[
+					'version' => [
+						'old' => '' === $old_version ? null : $old_version,
+						'new' => '' === $new_version ? null : $new_version,
+					],
+				],
+				$metadata
+			);
+
+			return;
+		}
+
+		$metadata = [];
+		if ( '' !== $new_version ) {
+			$metadata['version'] = $new_version;
+		}
+		if ( 'unknown' !== $source ) {
+			$metadata['source'] = $source;
+		}
+
+		$this->log( 'system', $type . '_installed', $entity, null, $metadata, 'warning' );
+	}
+
+	/**
+	 * Classifies an upgrader package path or URL into `wporg`, `upload`, or `unknown`.
+	 *
+	 * @param string $package Raw package URL or local path.
+	 *
+	 * @return string
+	 */
+	private static function classify_package_source( string $package ): string {
+		$trimmed = trim( $package );
+		if ( '' === $trimmed ) {
+			return 'unknown';
+		}
+
+		if ( preg_match( '#^https?://#i', $trimmed ) ) {
+			$host = strtolower( (string) ( function_exists( 'wp_parse_url' ) ? wp_parse_url( $trimmed, PHP_URL_HOST ) : parse_url( $trimmed, PHP_URL_HOST ) ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.parse_url_parse_url -- Fallback when wp_parse_url is unavailable.
+			if ( 'downloads.wordpress.org' === $host || 'wordpress.org' === $host || str_ends_with( $host, '.wordpress.org' ) ) {
+				return 'wporg';
+			}
+
+			return 'unknown';
+		}
+
+		return 'upload';
 	}
 
 	/**

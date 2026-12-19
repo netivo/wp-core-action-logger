@@ -283,7 +283,49 @@ class Client {
 			}
 		}
 
-		return DeliveryResult::from_status_code( $code, $error );
+		$retry_after = null;
+		if ( ( 429 === $code || 503 === $code ) && function_exists( 'wp_remote_retrieve_header' ) ) {
+			$retry_after = self::parse_retry_after( wp_remote_retrieve_header( $response, 'retry-after' ) );
+		}
+
+		return DeliveryResult::from_status_code( $code, $error, $retry_after );
+	}
+
+	/**
+	 * Parses an HTTP `Retry-After` header (integer seconds or HTTP-date), clamped to `[5, Queue::MAX_BACKOFF]`.
+	 *
+	 * @param mixed    $header Raw header value.
+	 * @param int|null $now    Optional Unix timestamp override for deterministic tests.
+	 *
+	 * @return int|null Seconds to wait, or null when absent/invalid/past.
+	 */
+	public static function parse_retry_after( mixed $header, ?int $now = null ): ?int {
+		if ( is_array( $header ) ) {
+			$header = reset( $header );
+		}
+		if ( ! is_string( $header ) && ! is_int( $header ) ) {
+			return null;
+		}
+
+		$trimmed = trim( (string) $header );
+		if ( '' === $trimmed ) {
+			return null;
+		}
+
+		if ( ctype_digit( $trimmed ) ) {
+			$seconds = (int) $trimmed;
+
+			return $seconds > 0 ? min( Queue::MAX_BACKOFF, max( 5, $seconds ) ) : null;
+		}
+
+		$target = strtotime( $trimmed );
+		if ( false === $target ) {
+			return null;
+		}
+
+		$delta = $target - ( $now ?? time() );
+
+		return $delta > 0 ? min( Queue::MAX_BACKOFF, max( 5, $delta ) ) : null;
 	}
 
 	/**

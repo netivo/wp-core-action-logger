@@ -50,6 +50,8 @@ class UserListener extends AbstractListener {
 		$this->on( 'user_register', 'user_registered', 10, 2 );
 		$this->on( 'profile_update', 'profile_updated', 10, 2 );
 		$this->on( 'set_user_role', 'role_changed', 10, 3 );
+		$this->on( 'add_user_role', 'role_added', 10, 2 );
+		$this->on( 'grant_super_admin', 'super_admin_granted', 10, 1 );
 		$this->on( 'delete_user', 'user_deleted', 10, 3 );
 		$this->on( 'added_user_meta', 'user_meta_added', 10, 4 );
 		$this->on( 'updated_user_meta', 'user_meta_updated', 10, 4 );
@@ -147,6 +149,56 @@ class UserListener extends AbstractListener {
 		];
 
 		$this->log( 'user', 'user_role_changed', $entity, $changes, [], $privileged ? 'critical' : 'warning' );
+	}
+
+	/**
+	 * Additional role added to a user (multi-role plugins).
+	 *
+	 * @param int    $user_id User ID.
+	 * @param string $role    Added role slug.
+	 *
+	 * @return void
+	 */
+	public function role_added( int $user_id, string $role ): void {
+		$this->handled_role_users[ $user_id ] = true;
+		if ( '' === $role ) {
+			return;
+		}
+
+		$user   = get_userdata( $user_id );
+		$entity = $user instanceof WP_User ? $this->user_entity( $user ) : [
+			'type' => 'user',
+			'id'   => $user_id,
+		];
+
+		$metadata = $user instanceof WP_User ? [ 'roles' => array_values( $user->roles ) ] : [];
+		$severity = in_array( $role, self::PRIVILEGED_ROLES, true ) ? 'critical' : 'warning';
+		$changes  = [
+			'added_role' => [
+				'old' => null,
+				'new' => $role,
+			],
+		];
+
+		$this->log( 'user', 'user_role_changed', $entity, $changes, $metadata, $severity );
+	}
+
+	/**
+	 * Multisite network super-admin granted to a user.
+	 *
+	 * @param int $user_id User ID.
+	 *
+	 * @return void
+	 */
+	public function super_admin_granted( int $user_id ): void {
+		$this->handled_role_users[ $user_id ] = true;
+		$user                                 = get_userdata( $user_id );
+		$entity                               = $user instanceof WP_User ? $this->user_entity( $user ) : [
+			'type' => 'user',
+			'id'   => $user_id,
+		];
+
+		$this->log( 'user', 'user_super_admin_granted', $entity, null, [], 'critical' );
 	}
 
 	/**

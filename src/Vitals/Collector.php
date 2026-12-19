@@ -42,6 +42,11 @@ class Collector {
 	public const ADMIN_FILTER = 'netivo_action_logger_admin_js_errors_should_load';
 
 	/**
+	 * Filter letting sites keep Web Vitals collection enabled for identified bots.
+	 */
+	public const BOT_FILTER = 'netivo_action_logger_skip_vitals_for_bot';
+
+	/**
 	 * Collector constructor.
 	 *
 	 * @param Config       $config     Module configuration.
@@ -241,6 +246,18 @@ class Collector {
 		$capability = $this->config->vitals_exclude_capability();
 		if ( '' !== $capability && is_user_logged_in() && current_user_can( $capability ) ) {
 			return false;
+		}
+
+		if ( BotClassifier::is_known_bot() ) {
+			/**
+			 * Filters whether Web Vitals measurement is skipped for an identified bot.
+			 *
+			 * @param bool        $skip     Default true to keep RUM stats free of crawlers.
+			 * @param string|null $bot_slug Classified bot slug.
+			 */
+			if ( true === apply_filters( self::BOT_FILTER, true, BotClassifier::classify() ) ) {
+				return false;
+			}
 		}
 
 		return true;

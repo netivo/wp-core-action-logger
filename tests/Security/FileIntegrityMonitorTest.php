@@ -159,4 +159,46 @@ final class FileIntegrityMonitorTest extends TestCase {
 		file_put_contents( $uploads . '/2026/12/shell.php', '<?php // back' );
 		self::assertSame( 1, $monitor->scan_uploads( $uploads ) );
 	}
+
+	public function test_scan_uploads_skips_inert_index_placeholder_but_flags_code_and_double_extensions(): void {
+		$uploads = $this->temp_dir . '/uploads-hardening';
+		mkdir( $uploads . '/safe', 0777, true );
+		mkdir( $uploads . '/bad', 0777, true );
+		file_put_contents( $uploads . '/safe/index.php', "<?php\n// Silence is golden.\n" );
+		file_put_contents( $uploads . '/bad/index.php', "<?php exit;\n" );
+		file_put_contents( $uploads . '/bad/dropper.php.jpg', '<?php echo 1;' );
+
+		Functions\when( 'apply_filters' )->returnArg( 2 );
+
+		$monitor = new FileIntegrityMonitor( $this->sink );
+		self::assertSame( 2, $monitor->scan_uploads( $uploads ) );
+
+		$titles = array_map( static fn ( $e ): string => $e->entity()['title'], $this->sink->events );
+		sort( $titles );
+		self::assertSame( [ 'bad/dropper.php.jpg', 'bad/index.php' ], $titles );
+		self::assertSame( 'php', $this->sink->events[0]->metadata()['extension'] );
+	}
+
+	public function test_scan_active_theme_detects_webshells_skips_clean_preg_replace_and_respects_allowlist(): void {
+		$theme = $this->temp_dir . '/theme';
+		mkdir( $theme . '/inc', 0777, true );
+		file_put_contents( $theme . '/functions.php', "<?php\n\$x = eval(base64_decode(\$_POST['a']));\n" );
+		file_put_contents( $theme . '/inc/clean.php', "<?php\nreturn preg_replace('/foo/', '/theme/path', \$x);\n" );
+		file_put_contents( $theme . '/inc/allowed.php', "<?php\nsystem(\$_GET['cmd']);\n" );
+
+		Functions\when( 'apply_filters' )->alias(
+			static fn ( string $hook, mixed $value ): mixed => 'netivo_action_logger_allowed_theme_php_paths' === $hook ? [ 'inc/allowed.php' ] : $value
+		);
+
+		$monitor = new FileIntegrityMonitor( $this->sink );
+		self::assertSame( 1, $monitor->scan_active_theme( $theme, $theme ) );
+		self::assertSame( 0, $monitor->scan_active_theme( $theme, $theme ) );
+
+		$event = $this->sink->events[0]->to_array();
+		self::assertSame( 'suspicious_theme_file', $event['action'] );
+		self::assertSame( 'critical', $event['severity'] );
+		self::assertSame( 'functions.php', $event['entity']['title'] );
+		self::assertSame( [ 'eval_obfuscated' ], $event['metadata']['indicators'] );
+		self::assertStringNotContainsString( 'base64_decode', (string) json_encode( $event ) );
+	}
 }

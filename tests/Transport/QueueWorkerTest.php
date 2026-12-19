@@ -106,7 +106,7 @@ final class QueueWorkerTest extends TestCase {
 		$this->queue->expects( 'due' )->once()->andReturn( self::rows( [ 4, 5 ] ) );
 		$this->client->expects( 'deliver' )->andReturn( self::report( [], [ 4, 5 ], [], $failure ) );
 		$this->queue->expects( 'delete' )->with( [] );
-		$this->queue->expects( 'release' )->once()->with( [ 4, 5 ], 'HTTP 503' );
+		$this->queue->expects( 'release' )->once()->with( [ 4, 5 ], 'HTTP 503', null );
 		$this->status->expects( 'record_failure' )->once()->with( $failure );
 
 		self::assertSame( 0, $this->worker->drain() );

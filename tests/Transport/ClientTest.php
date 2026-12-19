@@ -180,4 +180,24 @@ final class ClientTest extends TestCase {
 		self::assertSame( 'https://logger.example/api/v1/ingest/memory-profiles', $this->requests[0]['url'] );
 		self::assertSame( '{"profiles":[{"url_path":"\/"}]}', $this->requests[0]['args']['body'] );
 	}
+
+	public function test_parses_retry_after_header_on_429_and_503(): void {
+		Functions\when( 'wp_remote_retrieve_header' )->alias(
+			static fn ( array $response, string $header ): string => 'retry-after' === $header ? '120' : ''
+		);
+
+		$this->respond( [ self::http( 429, 'Rate limited.' ) ] );
+		$result = $this->client->send( [ [ 'action' => 'wp_login' ] ] );
+
+		self::assertSame( DeliveryResult::RETRY, $result->status() );
+		self::assertSame( 120, $result->retry_after() );
+
+		$now = 1700000000;
+		self::assertSame( 5, Client::parse_retry_after( '1', $now ) );
+		self::assertSame( 3600, Client::parse_retry_after( '99999', $now ) );
+		self::assertSame( 300, Client::parse_retry_after( gmdate( 'D, d M Y H:i:s', $now + 300 ) . ' GMT', $now ) );
+		self::assertNull( Client::parse_retry_after( gmdate( 'D, d M Y H:i:s', $now - 60 ) . ' GMT', $now ) );
+		self::assertNull( Client::parse_retry_after( 'invalid', $now ) );
+		self::assertNull( Client::parse_retry_after( '', $now ) );
+	}
 }

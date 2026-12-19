@@ -8,9 +8,10 @@
 namespace Netivo\Module\ActionLogger\Performance;
 
 use Netivo\Module\ActionLogger\Config;
-use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Payload\SqlNormalizer;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\RequestFinisher;
+use Netivo\Module\ActionLogger\Vitals\BotClassifier;
 use Netivo\Module\ActionLogger\Vitals\Collector as VitalsCollector;
 use Throwable;
 use wpdb;
@@ -39,6 +40,11 @@ class SlowRequestMonitor {
 	 * Maximum slow request samples sent per minute.
 	 */
 	public const RATE_CAP_PER_MINUTE = 10;
+
+	/**
+	 * Filter letting sites keep non-5xx slow front-end request logging for bots.
+	 */
+	public const BOT_FILTER = 'netivo_action_logger_skip_slow_request_for_bot';
 
 	/**
 	 * SlowRequestMonitor constructor.
@@ -100,6 +106,17 @@ class SlowRequestMonitor {
 		$elapsed_ms = (int) round( ( ( $now ?? microtime( true ) ) - $start ) * 1000 );
 		if ( $elapsed_ms < $threshold ) {
 			return null;
+		}
+
+		$status_raw = http_response_code();
+		$status     = is_int( $status_raw ) ? $status_raw : 0;
+		if ( 'front' === $this->request_context() && $status < 500 && BotClassifier::is_known_bot() ) {
+			$skip_bot = function_exists( 'apply_filters' )
+				? apply_filters( self::BOT_FILTER, true, BotClassifier::classify() )
+				: true;
+			if ( true === $skip_bot ) {
+				return null;
+			}
 		}
 
 		$sample_rate = $this->config->slow_request_sample_rate();
@@ -214,11 +231,7 @@ class SlowRequestMonitor {
 	 * @return string
 	 */
 	private function parameterize_sql( string $sql ): string {
-		$collapsed = (string) preg_replace( '/\s+/', ' ', trim( $sql ) );
-		$no_str    = (string) preg_replace( "/'(?:[^'\\\\]|\\\\.)*'/", '?', $collapsed );
-		$no_num    = (string) preg_replace( '/\b\d+\b/', '?', $no_str );
-
-		return substr( Redactor::mask_credentials( $no_num ), 0, 500 );
+		return SqlNormalizer::normalize( $sql, 500, false, true );
 	}
 
 	/**

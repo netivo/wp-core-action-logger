@@ -8,6 +8,7 @@
 namespace Netivo\Module\ActionLogger\ErrorLog;
 
 use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Payload\SqlNormalizer;
 use Throwable;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -534,12 +535,7 @@ final class FatalContextCollector {
 	 * @return string
 	 */
 	public static function parameterize_sql( string $sql, int $max_length = 500 ): string {
-		$collapsed = (string) preg_replace( '/\s+/', ' ', trim( $sql ) );
-		$no_single = (string) preg_replace( "/'(?:[^'\\\\]|\\\\.)*'/", '?', $collapsed );
-		$no_double = (string) preg_replace( '/"(?:[^"\\\\]|\\\\.)*"/', '?', $no_single );
-		$no_num    = (string) preg_replace( '/\b\d+\b/', '?', $no_double );
-
-		return substr( Redactor::mask_credentials( $no_num ), 0, $max_length );
+		return SqlNormalizer::normalize( $sql, $max_length, false, true );
 	}
 
 	/**

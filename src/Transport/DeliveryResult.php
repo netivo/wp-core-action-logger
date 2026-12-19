@@ -42,26 +42,29 @@ final class DeliveryResult {
 	/**
 	 * DeliveryResult constructor.
 	 *
-	 * @param string   $status One of the class constants.
-	 * @param int|null $code   HTTP status code, null for transport errors.
-	 * @param string   $error  Human-readable failure reason, empty on success.
+	 * @param string   $status      One of the class constants.
+	 * @param int|null $code        HTTP status code, null for transport errors.
+	 * @param string   $error       Human-readable failure reason, empty on success.
+	 * @param int|null $retry_after Server-requested delay in seconds (from `Retry-After`).
 	 */
 	public function __construct(
 		private readonly string $status,
 		private readonly ?int $code = null,
-		private readonly string $error = ''
+		private readonly string $error = '',
+		private readonly ?int $retry_after = null
 	) {
 	}
 
 	/**
 	 * Classifies an HTTP response code.
 	 *
-	 * @param int    $code  HTTP status code.
-	 * @param string $error Error message from the response body, if any.
+	 * @param int      $code        HTTP status code.
+	 * @param string   $error       Error message from the response body, if any.
+	 * @param int|null $retry_after Parsed `Retry-After` delay in seconds, if provided.
 	 *
 	 * @return self
 	 */
-	public static function from_status_code( int $code, string $error = '' ): self {
+	public static function from_status_code( int $code, string $error = '', ?int $retry_after = null ): self {
 		if ( $code >= 200 && $code < 300 ) {
 			return new self( self::DELIVERED, $code );
 		}
@@ -75,7 +78,7 @@ final class DeliveryResult {
 			return new self( self::REJECTED, $code, $message );
 		}
 
-		return new self( self::RETRY, $code, $message );
+		return new self( self::RETRY, $code, $message, $retry_after );
 	}
 
 	/**
@@ -103,6 +106,15 @@ final class DeliveryResult {
 	 */
 	public function error(): string {
 		return $this->error;
+	}
+
+	/**
+	 * Server-requested retry delay in seconds from `Retry-After`, when present.
+	 *
+	 * @return int|null
+	 */
+	public function retry_after(): ?int {
+		return $this->retry_after;
 	}
 
 	/**

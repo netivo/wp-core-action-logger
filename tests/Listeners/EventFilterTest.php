@@ -71,6 +71,8 @@ final class EventFilterTest extends TestCase {
 		self::assertTrue( $filter->should_log( self::event( 'auth', 'wp_login_failed', 'warning' ), 'front' ) );
 		self::assertTrue( $filter->should_log( self::event( 'user', 'user_role_changed', 'critical' ), 'cron' ) );
 		self::assertTrue( $filter->should_log( self::event( 'system', 'file_edited_in_admin', 'critical' ), 'ajax' ) );
+		self::assertTrue( $filter->should_log( self::event( 'system', 'suspicious_theme_file', 'warning' ), 'cron' ) );
+		self::assertTrue( $filter->should_log( self::event( 'user', 'user_super_admin_granted', 'warning' ), 'cron' ) );
 		self::assertTrue( $filter->should_log( self::event( 'settings', 'option_updated', 'critical', [ 'slug' => 'siteurl' ] ), 'cron' ) );
 		self::assertTrue( $filter->should_log( self::event( 'woocommerce', 'payment_gateway_option_changed_oob', 'critical' ), 'cron' ) );
 	}

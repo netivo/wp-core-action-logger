@@ -42,6 +42,50 @@ class FileIntegrityMonitor {
 	public const UPLOADS_OPTION = 'nt_action_logger_uploads_php';
 
 	/**
+	 * Non-autoloaded option remembering previously reported suspicious theme files.
+	 */
+	public const THEME_OPTION = 'nt_action_logger_theme_suspicious';
+
+	/**
+	 * Maximum byte size for an `index.php` placeholder in `uploads/` to be tokenized as inert.
+	 */
+	public const PLACEHOLDER_MAX_BYTES = 512;
+
+	/**
+	 * Maximum directory recursion depth when scanning active theme PHP files.
+	 */
+	public const THEME_MAX_DEPTH = 4;
+
+	/**
+	 * Maximum filesystem entries visited during one theme scan.
+	 */
+	public const THEME_MAX_ENTRIES = 1000;
+
+	/**
+	 * Maximum PHP file size (256 KB) inspected during the theme webshell heuristic scan.
+	 */
+	public const THEME_MAX_FILE_BYTES = 262144;
+
+	/**
+	 * Soft wall-clock time budget (seconds) for the active theme scan.
+	 */
+	private const THEME_TIME_BUDGET_SECONDS = 1.5;
+
+	/**
+	 * High-confidence webshell / backdoor regexes: [ pattern, indicator_slug ].
+	 *
+	 * @var array<int, array{0: string, 1: string}>
+	 */
+	private const WEBSHELL_PATTERNS = [
+		[ '/\beval\s*\(\s*(?:base64_decode|gzinflate|gzuncompress|str_rot13|rawurldecode|convert_uu)\s*\(/i', 'eval_obfuscated' ],
+		[ '/\b(?:eval|assert)\s*\(\s*(?:\$\w+|\$_(?:POST|GET|REQUEST|COOKIE|SERVER))/i', 'eval_request_input' ],
+		[ '/\b(?:gzinflate|gzuncompress|str_rot13)\s*\(\s*base64_decode\s*\(/i', 'obfuscated_payload' ],
+		[ '/\bpreg_replace\s*\(\s*([\'"])([\/#~@!%|])(?:(?!\1).)*?\2[a-zA-Z]*e[a-zA-Z]*\1/is', 'preg_replace_eval' ],
+		[ '/\b(?:system|shell_exec|passthru|proc_open|popen)\s*\(\s*[^)]{0,80}\$/is', 'command_exec' ],
+		[ '/(?:c99shell|r57shell|b374k|wso[\s_]?shell|filesman|phpjackal|weevely|priv8|antichat)/i', 'known_shell' ],
+	];
+
+	/**
 	 * Maximum file size (2 MB) hashed per file to avoid slow runs.
 	 */
 	public const MAX_FILE_BYTES = 2097152;
@@ -60,11 +104,6 @@ class FileIntegrityMonitor {
 	 * Soft wall-clock time budget (seconds) for the uploads executable scan.
 	 */
 	private const UPLOADS_TIME_BUDGET_SECONDS = 1.5;
-
-	/**
-	 * Executable PHP extensions flagged when discovered inside `uploads/`.
-	 */
-	private const SUSPICIOUS_EXTENSIONS = [ 'php', 'phtml', 'phar' ];
 
 	/**
 	 * FileIntegrityMonitor constructor.
@@ -132,7 +171,7 @@ class FileIntegrityMonitor {
 		if ( ! is_array( $previous ) ) {
 			update_option( self::OPTION, $current, false );
 
-			return $this->scan_uploads();
+			return $this->scan_uploads() + $this->scan_active_theme();
 		}
 
 		$emitted = 0;
@@ -158,6 +197,7 @@ class FileIntegrityMonitor {
 		}
 
 		$emitted += $this->scan_uploads();
+		$emitted += $this->scan_active_theme();
 
 		return $emitted;
 	}
@@ -229,8 +269,7 @@ class FileIntegrityMonitor {
 					continue;
 				}
 
-				$ext = strtolower( (string) pathinfo( $full, PATHINFO_EXTENSION ) );
-				if ( ! in_array( $ext, self::SUSPICIOUS_EXTENSIONS, true ) ) {
+				if ( ! self::is_executable_php_path( $entry ) ) {
 					continue;
 				}
 
@@ -239,10 +278,23 @@ class FileIntegrityMonitor {
 					continue;
 				}
 
-				$size          = filesize( $full );
+				$size_raw = filesize( $full );
+				$size     = false !== $size_raw ? $size_raw : 0;
+				if ( 'index.php' === strtolower( $entry ) && $size <= self::PLACEHOLDER_MAX_BYTES && is_readable( $full ) ) {
+					// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPressVIPMinimum.Performance.FetchingRemoteData.FileGetContentsUnknown -- Local bounded read (<= 512 B) to verify inert placeholder.
+					$contents = file_get_contents( $full );
+					if ( is_string( $contents ) && self::is_inert_placeholder( $full, $contents, $size ) ) {
+						continue;
+					}
+				}
+
+				$ext = strtolower( (string) pathinfo( $full, PATHINFO_EXTENSION ) );
+				if ( 1 === preg_match( '/\.(php[0-9]?|phtml|pht|phar)(?:\.|$)/i', $entry, $ext_match ) ) {
+					$ext = strtolower( $ext_match[1] );
+				}
 				$found[ $rel ] = [
 					'extension'  => $ext,
-					'size_bytes' => false !== $size ? $size : 0,
+					'size_bytes' => $size,
 				];
 			}
 		}
@@ -335,6 +387,269 @@ class FileIntegrityMonitor {
 			changes: null,
 			metadata: [
 				'extension'  => $extension,
+				'size_bytes' => $size_bytes,
+				'context'    => 'cron',
+			],
+			severity: 'critical'
+		);
+		$this->sink->dispatch( $event );
+	}
+
+	/**
+	 * Matches PHP-family executable extensions anywhere before a dot or end of filename,
+	 * catching double-extension upload tricks such as `shell.php.jpg`.
+	 *
+	 * @param string $path Filename or path.
+	 *
+	 * @return bool
+	 */
+	public static function is_executable_php_path( string $path ): bool {
+		return 1 === preg_match( '/\.(?:php[0-9]?|phtml|pht|phar)(?:\.|$)/i', $path );
+	}
+
+	/**
+	 * Returns true only for an `index.php` placeholder (`<= PLACEHOLDER_MAX_BYTES`)
+	 * whose entire token stream consists of PHP tags, comments, and whitespace.
+	 *
+	 * @param string $path   File path (basename must be `index.php`).
+	 * @param string $source Full file contents.
+	 * @param int    $size   File size in bytes (must equal `strlen( $source )`).
+	 *
+	 * @return bool
+	 */
+	public static function is_inert_placeholder( string $path, string $source, int $size ): bool {
+		if ( 'index.php' !== strtolower( basename( str_replace( '\\', '/', $path ) ) ) ) {
+			return false;
+		}
+		if ( $size > self::PLACEHOLDER_MAX_BYTES || strlen( $source ) !== $size || ! function_exists( 'token_get_all' ) ) {
+			return false;
+		}
+
+		$inert = [ T_OPEN_TAG, T_CLOSE_TAG, T_COMMENT, T_DOC_COMMENT, T_WHITESPACE ];
+		foreach ( token_get_all( $source ) as $token ) {
+			if ( ! is_array( $token ) ) {
+				return false;
+			}
+			if ( in_array( $token[0], $inert, true ) ) {
+				continue;
+			}
+			if ( T_INLINE_HTML === $token[0] && '' === trim( $token[1] ) ) {
+				continue;
+			}
+
+			return false;
+		}
+
+		return true;
+	}
+
+	/**
+	 * Runs high-confidence webshell heuristics over PHP source code.
+	 *
+	 * @param string $source PHP file contents.
+	 *
+	 * @return string[] Unique matched indicator slugs.
+	 */
+	public static function detect_webshell_indicators( string $source ): array {
+		$matched = [];
+		foreach ( self::WEBSHELL_PATTERNS as [ $pattern, $slug ] ) {
+			if ( 1 === preg_match( $pattern, $source ) ) {
+				$matched[] = $slug;
+			}
+		}
+
+		return array_values( array_unique( $matched ) );
+	}
+
+	/**
+	 * Scans active child/parent theme directories (always checking `functions.php` first)
+	 * for high-confidence webshell patterns. Emits only relative paths and indicator slugs,
+	 * never file contents.
+	 *
+	 * @param string|null $stylesheet_dir Optional active stylesheet directory override (for tests).
+	 * @param string|null $template_dir   Optional parent template directory override (for tests).
+	 *
+	 * @return int Number of newly detected or escalated suspicious theme files emitted.
+	 */
+	public function scan_active_theme( ?string $stylesheet_dir = null, ?string $template_dir = null ): int {
+		$dirs = [];
+		if ( null !== $stylesheet_dir ) {
+			$dirs[] = $stylesheet_dir;
+		} elseif ( function_exists( 'get_stylesheet_directory' ) ) {
+			$dirs[] = get_stylesheet_directory();
+		}
+		if ( null !== $template_dir ) {
+			$dirs[] = $template_dir;
+		} elseif ( function_exists( 'get_template_directory' ) ) {
+			$dirs[] = get_template_directory();
+		}
+
+		$roots = [];
+		foreach ( $dirs as $dir ) {
+			$clean = rtrim( str_replace( '\\', '/', $dir ), '/' );
+			if ( '' !== $clean && is_dir( $clean ) && is_readable( $clean ) && ! in_array( $clean, $roots, true ) ) {
+				$roots[] = $clean;
+			}
+		}
+		if ( [] === $roots ) {
+			return 0;
+		}
+
+		$allowed = [];
+		if ( function_exists( 'apply_filters' ) ) {
+			$filtered = apply_filters( 'netivo_action_logger_allowed_theme_php_paths', [] );
+			if ( is_array( $filtered ) ) {
+				$allowed = array_values( array_filter( $filtered, 'is_string' ) );
+			}
+		}
+
+		$started = microtime( true );
+		$visited = 0;
+		$found   = [];
+
+		foreach ( $roots as $root ) {
+			// Always check functions.php first before traversing subdirectories.
+			$functions_php = $root . '/functions.php';
+			if ( is_file( $functions_php ) && ! is_link( $functions_php ) ) {
+				$this->inspect_theme_file( $functions_php, $root, $allowed, $found );
+				++$visited;
+			}
+
+			$queue = [ [ $root, 0 ] ];
+			while ( [] !== $queue ) {
+				if ( $visited >= self::THEME_MAX_ENTRIES || ( microtime( true ) - $started ) >= self::THEME_TIME_BUDGET_SECONDS ) {
+					break 2;
+				}
+
+				[ $current_dir, $depth ] = array_shift( $queue );
+				if ( ! is_readable( $current_dir ) ) {
+					continue;
+				}
+
+				$entries = scandir( $current_dir );
+				if ( ! is_array( $entries ) ) {
+					continue;
+				}
+
+				foreach ( $entries as $entry ) {
+					if ( '.' === $entry || '..' === $entry ) {
+						continue;
+					}
+					if ( $visited >= self::THEME_MAX_ENTRIES || ( microtime( true ) - $started ) >= self::THEME_TIME_BUDGET_SECONDS ) {
+						break 3;
+					}
+					++$visited;
+
+					$full = $current_dir . '/' . $entry;
+					if ( is_link( $full ) ) {
+						continue;
+					}
+
+					if ( is_dir( $full ) ) {
+						if ( 'vendor' === $entry || 'node_modules' === $entry ) {
+							continue;
+						}
+						if ( $depth < self::THEME_MAX_DEPTH ) {
+							$queue[] = [ $full, $depth + 1 ];
+						}
+						continue;
+					}
+
+					if ( $full === $functions_php || ! is_file( $full ) || ! self::is_executable_php_path( $entry ) ) {
+						continue;
+					}
+
+					$this->inspect_theme_file( $full, $root, $allowed, $found );
+				}
+			}
+		}
+
+		ksort( $found );
+		$current_map  = [];
+		$previous_raw = get_option( self::THEME_OPTION, [] );
+		$previous     = is_array( $previous_raw ) ? $previous_raw : [];
+
+		$emitted = 0;
+		foreach ( $found as $rel => $meta ) {
+			$sig                 = hash( 'sha256', implode( ',', $meta['indicators'] ) );
+			$current_map[ $rel ] = $sig;
+			if ( ( $previous[ $rel ] ?? null ) === $sig ) {
+				continue;
+			}
+
+			$this->emit_suspicious_theme_file( $rel, $meta['indicators'], $meta['size_bytes'] );
+			++$emitted;
+		}
+
+		if ( $current_map !== $previous ) {
+			update_option( self::THEME_OPTION, $current_map, false );
+		}
+
+		return $emitted;
+	}
+
+	/**
+	 * Inspects a single theme PHP file and records any matched webshell indicators.
+	 *
+	 * @param string                                                        $full    Absolute file path.
+	 * @param string                                                        $root    Theme root directory.
+	 * @param string[]                                                      $allowed Allowlisted relative paths.
+	 * @param array<string, array{indicators: string[], size_bytes: int}>   $found   Findings map updated in place.
+	 *
+	 * @return void
+	 */
+	private function inspect_theme_file( string $full, string $root, array $allowed, array &$found ): void {
+		$rel = $this->uploads_relative_path( $full, $root );
+		if ( in_array( $rel, $allowed, true ) || ! is_readable( $full ) ) {
+			return;
+		}
+
+		$size_raw = filesize( $full );
+		$size     = false !== $size_raw ? $size_raw : 0;
+		if ( $size <= 0 || $size > self::THEME_MAX_FILE_BYTES ) {
+			return;
+		}
+
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents, WordPressVIPMinimum.Performance.FetchingRemoteData.FileGetContentsUnknown -- Bounded local security scan (<= 256 KB).
+		$source = file_get_contents( $full );
+		if ( ! is_string( $source ) || '' === $source ) {
+			return;
+		}
+
+		$indicators = self::detect_webshell_indicators( $source );
+		if ( [] === $indicators ) {
+			return;
+		}
+
+		sort( $indicators );
+		$found[ $rel ] = [
+			'indicators' => $indicators,
+			'size_bytes' => $size,
+		];
+	}
+
+	/**
+	 * Emits one `suspicious_theme_file` event to the sink.
+	 *
+	 * @param string   $relative_path Relative path of the flagged theme file.
+	 * @param string[] $indicators    Matched indicator slugs (no source code).
+	 * @param int      $size_bytes    File size in bytes.
+	 *
+	 * @return void
+	 */
+	private function emit_suspicious_theme_file( string $relative_path, array $indicators, int $size_bytes ): void {
+		$event = EventPayload::create(
+			category: 'system',
+			action: 'suspicious_theme_file',
+			actor: new Actor(),
+			entity: [
+				'type'  => 'file',
+				'title' => $relative_path,
+				'slug'  => $relative_path,
+			],
+			changes: null,
+			metadata: [
+				'indicators' => $indicators,
 				'size_bytes' => $size_bytes,
 				'context'    => 'cron',
 			],

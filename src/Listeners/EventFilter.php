@@ -31,8 +31,8 @@ class EventFilter {
 	 */
 	private const PROTECTED_ACTIONS = [
 		'auth'        => [ 'wp_login_failed', 'rest_auth_failed', 'xmlrpc_called', 'application_password_created' ],
-		'user'        => [ 'user_role_changed', 'user_deleted', 'user_capabilities_modified' ],
-		'system'      => [ 'file_edited_in_admin' ],
+		'user'        => [ 'user_role_changed', 'user_super_admin_granted', 'user_deleted', 'user_capabilities_modified' ],
+		'system'      => [ 'file_edited_in_admin', 'suspicious_theme_file' ],
 		'woocommerce' => [ 'payment_gateway_option_changed_oob', 'webhook_disabled' ],
 	];
 

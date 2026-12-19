@@ -152,4 +152,16 @@ final class UserListenerTest extends ListenerTestCase {
 
 		self::assertSame( [ 'user_role_changed', 'user_created' ], $this->sink->actions() );
 	}
+
+	public function test_logs_add_user_role_and_grant_super_admin(): void {
+		Functions\when( 'get_userdata' )->justReturn( self::user( [ 'roles' => [ 'editor', 'administrator' ] ] ) );
+
+		$this->fire( 'add_user_role', 12, 'administrator' );
+		$this->fire( 'grant_super_admin', 12 );
+
+		self::assertSame( [ 'user_role_changed', 'user_super_admin_granted' ], $this->sink->actions() );
+		self::assertSame( 'critical', $this->sink->events[0]->severity() );
+		self::assertSame( [ 'added_role' => [ 'old' => null, 'new' => 'administrator' ] ], $this->sink->events[0]->changes() );
+		self::assertSame( 'critical', $this->sink->events[1]->severity() );
+	}
 }

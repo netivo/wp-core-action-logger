@@ -8,7 +8,7 @@
 namespace Netivo\Module\ActionLogger\ErrorLog;
 
 use Netivo\Module\ActionLogger\Payload\ErrorPayload;
-use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Payload\SqlNormalizer;
 use Netivo\Module\ActionLogger\Transport\ErrorSink;
 use Throwable;
 
@@ -128,14 +128,7 @@ final class DatabaseErrorMonitor {
 	 * @return string Normalized, credential-masked query truncated to 1000 characters.
 	 */
 	public static function normalize_query( string $query ): string {
-		$normalized = (string) preg_replace( '/\s+/', ' ', trim( $query ) );
-		$normalized = (string) preg_replace( "/'(?:[^'\\\\]|\\\\.)*'/", "'?'", $normalized );
-		$normalized = (string) preg_replace( '/"(?:[^"\\\\]|\\\\.)*"/', '"?"', $normalized );
-		$normalized = (string) preg_replace( '/\b\d+(?:\.\d+)?\b/', '?', $normalized );
-		$normalized = (string) preg_replace( '/\bIN\s*\(\s*(?:\'?\\?\'?\s*,\s*)+\'?\\?\'?\s*\)/i', 'IN (?)', $normalized );
-		$normalized = Redactor::mask_credentials( $normalized );
-
-		return substr( $normalized, 0, 1000 );
+		return SqlNormalizer::normalize( $query, 1000, true, true );
 	}
 
 	/**

@@ -201,7 +201,7 @@ class QueueWorker {
 					// A refused token is not the events' fault: keep them due without
 					// spending attempts, and try again on the next run.
 					if ( DeliveryResult::UNAUTHORIZED !== $report['result']->status() ) {
-						$this->queue->release( array_map( 'intval', $report['failed'] ), $report['result']->error() );
+						$this->queue->release( array_map( 'intval', $report['failed'] ), $report['result']->error(), $report['result']->retry_after() );
 					}
 					break;
 				}
