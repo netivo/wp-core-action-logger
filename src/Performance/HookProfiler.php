@@ -476,7 +476,7 @@ class HookProfiler {
 	 */
 	private function send_or_buffer_report( array $payload ): void {
 		$delivery = $this->client->report_hook_profile( $payload );
-		if ( ! $delivery->is_delivered() && DeliveryResult::REJECTED !== $delivery->status() ) {
+		if ( ! self::is_terminal_delivery( $delivery ) ) {
 			( new PendingReportBuffer( 'nt_action_logger_pending_hook_profiles', 50 ) )->push( $payload );
 		}
 	}
@@ -493,9 +493,25 @@ class HookProfiler {
 			static function ( array $payload ) use ( $client ): bool {
 				$delivery = $client->report_hook_profile( $payload );
 
-				return $delivery->is_delivered() || DeliveryResult::REJECTED === $delivery->status();
+				return self::is_terminal_delivery( $delivery );
 			}
 		);
+	}
+
+	/**
+	 * True when a hook-profile report response requires no further retries (2xx or permanent 4xx).
+	 *
+	 * @param DeliveryResult $delivery Delivery outcome.
+	 *
+	 * @return bool
+	 */
+	private static function is_terminal_delivery( DeliveryResult $delivery ): bool {
+		$code = $delivery->code();
+		if ( null !== $code && $code >= 400 && $code < 500 && ! in_array( $code, [ 401, 403, 408, 429 ], true ) ) {
+			return true;
+		}
+
+		return $delivery->is_delivered() || DeliveryResult::REJECTED === $delivery->status();
 	}
 
 	/**
