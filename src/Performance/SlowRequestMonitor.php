@@ -10,6 +10,7 @@ namespace Netivo\Module\ActionLogger\Performance;
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Payload\ErrorPayload;
 use Netivo\Module\ActionLogger\Payload\SqlNormalizer;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\DeliveryResult;
 use Netivo\Module\ActionLogger\Transport\PendingReportBuffer;
@@ -133,15 +134,15 @@ class SlowRequestMonitor {
 			return null;
 		}
 
-		$recent = (int) get_transient( self::RATE_CAP_TRANSIENT );
-		if ( $recent >= self::RATE_CAP_PER_MINUTE ) {
+		if ( AtomicCounter::get( self::RATE_CAP_TRANSIENT, MINUTE_IN_SECONDS ) >= self::RATE_CAP_PER_MINUTE ) {
 			return null;
 		}
 		if ( ! RequestFinisher::finish() ) {
 			return null;
 		}
-
-		set_transient( self::RATE_CAP_TRANSIENT, $recent + 1, MINUTE_IN_SECONDS );
+		if ( AtomicCounter::increment( self::RATE_CAP_TRANSIENT, MINUTE_IN_SECONDS ) > self::RATE_CAP_PER_MINUTE ) {
+			return null;
+		}
 
 		$sample = $this->build_sample( $elapsed_ms );
 		$result = $this->client->send_slow_requests( [ $sample ] );

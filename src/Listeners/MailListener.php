@@ -9,6 +9,7 @@ namespace Netivo\Module\ActionLogger\Listeners;
 
 use Netivo\Module\ActionLogger\Payload\EventPayload;
 use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use WP_Error;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -174,36 +175,10 @@ class MailListener extends AbstractListener {
 	 * @return array{count: int, rate_capped: bool}|null
 	 */
 	private function advance_window(): ?array {
-		$now   = time();
-		$state = get_transient( self::FAILURE_WINDOW_TRANSIENT );
-		if (
-			is_array( $state )
-			&& isset( $state['count'], $state['window_start'] )
-			&& is_int( $state['count'] )
-			&& is_int( $state['window_start'] )
-			&& ( $now - $state['window_start'] ) < self::ESCALATION_WINDOW_SECONDS
-			&& ( $now - $state['window_start'] ) >= 0
-		) {
-			$window_start = $state['window_start'];
-			$count        = $state['count'] + 1;
-		} else {
-			$window_start = $now;
-			$count        = 1;
-		}
-
-		$remaining = max( 1, self::ESCALATION_WINDOW_SECONDS - ( $now - $window_start ) );
+		$count = AtomicCounter::increment( self::FAILURE_WINDOW_TRANSIENT, self::ESCALATION_WINDOW_SECONDS );
 		if ( $count > self::RATE_CAP_LIMIT ) {
 			return null;
 		}
-
-		set_transient(
-			self::FAILURE_WINDOW_TRANSIENT,
-			[
-				'count'        => $count,
-				'window_start' => $window_start,
-			],
-			$remaining
-		);
 
 		return [
 			'count'       => $count,

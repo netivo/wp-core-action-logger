@@ -10,6 +10,7 @@ namespace Netivo\Module\ActionLogger\Listeners;
 use DateTimeInterface;
 use Netivo\Module\ActionLogger\Payload\EventPayload;
 use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use Throwable;
 use WC_Coupon;
 use WC_Order;
@@ -876,21 +877,7 @@ class WooCommerceListener extends AbstractListener {
 	 * @return bool
 	 */
 	private function consume_webhook_rate_cap(): bool {
-		if ( ! function_exists( 'get_transient' ) || ! function_exists( 'set_transient' ) ) {
-			return true;
-		}
-
-		try {
-			$recent = (int) get_transient( self::WEBHOOK_RATE_CAP_TRANSIENT );
-			if ( $recent >= self::WEBHOOK_RATE_CAP_LIMIT ) {
-				return false;
-			}
-			set_transient( self::WEBHOOK_RATE_CAP_TRANSIENT, $recent + 1, self::WEBHOOK_RATE_CAP_WINDOW_SECONDS );
-		} catch ( Throwable $e ) {
-			unset( $e );
-		}
-
-		return true;
+		return AtomicCounter::increment( self::WEBHOOK_RATE_CAP_TRANSIENT, self::WEBHOOK_RATE_CAP_WINDOW_SECONDS ) <= self::WEBHOOK_RATE_CAP_LIMIT;
 	}
 
 	/**
