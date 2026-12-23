@@ -286,12 +286,12 @@ class Module {
 			$config       = $this->config ?? Config::load();
 			$this->config = $config;
 
-			$this->queue  = new Queue();
 			$this->status = new Status();
+			$this->queue  = new Queue( null, Queue::TABLE, Queue::VERSION_OPTION, $this->status );
 			$this->client = new Client( $config );
 			$this->worker = new QueueWorker( $this->queue, $this->client, $this->status );
 
-			$this->error_queue  = new ErrorQueue();
+			$this->error_queue  = new ErrorQueue( null, $this->status );
 			$this->error_worker = new QueueWorker(
 				$this->error_queue,
 				$this->client,
@@ -300,7 +300,7 @@ class Module {
 				lock_key: 'nt_action_logger_error_worker_lock',
 				deliver_method: 'deliver_errors'
 			);
-			$this->error_collector = new ErrorCollector( new FileScanner(), new FileTailer(), new LogParser(), $this->client, $this->error_queue, $config );
+			$this->error_collector = new ErrorCollector( new FileScanner(), new FileTailer(), new LogParser(), $this->client, $this->error_queue, $config, $this->status );
 
 			$this->queue->install();
 			$this->worker->register();

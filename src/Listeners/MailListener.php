@@ -175,6 +175,10 @@ class MailListener extends AbstractListener {
 	 * @return string
 	 */
 	private function truncate( string $value, int $max ): string {
+		if ( function_exists( 'mb_substr' ) ) {
+			return mb_substr( $value, 0, $max, 'UTF-8' );
+		}
+
 		return strlen( $value ) > $max ? substr( $value, 0, $max ) : $value;
 	}
 }

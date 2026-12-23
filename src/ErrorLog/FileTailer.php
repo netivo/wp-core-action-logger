@@ -48,11 +48,13 @@ class FileTailer {
 	/**
 	 * Reads the new content appended to a file since the last cycle.
 	 *
-	 * @param string $path Absolute file path.
+	 * @param string $path   Absolute file path.
+	 * @param bool   $commit When true (default), persists the new offset immediately;
+	 *                       pass false and call commit() after delivery/queueing.
 	 *
-	 * @return array{text: string}|null Null when the file cannot be stat'd (e.g. disappeared).
+	 * @return array{text: string, checkpoint?: array{inode: int|string, offset: int, size: int, mtime: int, last_seen: int}}|null Null when the file cannot be stat'd (e.g. disappeared).
 	 */
-	public function read( string $path ): ?array {
+	public function read( string $path, bool $commit = true ): ?array {
 		clearstatcache( true, $path );
 		$size  = @filesize( $path ); // phpcs:ignore Generic.PHP.NoSilencedErrors.Forbidden -- a file that disappears mid-cycle must not raise a warning.
 		$mtime = @filemtime( $path ); // phpcs:ignore Generic.PHP.NoSilencedErrors.Forbidden -- see above.
@@ -76,16 +78,35 @@ class FileTailer {
 
 		[ $text, $offset ] = $this->read_chunk( $path, $offset, $size );
 
-		$all[ $path ] = [
+		$checkpoint = [
 			'inode'     => $inode,
 			'offset'    => $offset,
 			'size'      => $size,
 			'mtime'     => $mtime,
 			'last_seen' => time(),
 		];
-		$this->save_state( $all );
+		if ( $commit ) {
+			$this->commit( $path, $checkpoint );
+		}
 
-		return [ 'text' => $text ];
+		return [
+			'text'       => $text,
+			'checkpoint' => $checkpoint,
+		];
+	}
+
+	/**
+	 * Persists a previously read checkpoint for a single file path.
+	 *
+	 * @param string                                                                      $path       Absolute file path.
+	 * @param array{inode: int|string, offset: int, size: int, mtime: int, last_seen: int} $checkpoint Checkpoint returned by read().
+	 *
+	 * @return void
+	 */
+	public function commit( string $path, array $checkpoint ): void {
+		$all          = $this->load_state();
+		$all[ $path ] = $checkpoint;
+		$this->save_state( $all );
 	}
 
 	/**

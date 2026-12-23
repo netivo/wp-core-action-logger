@@ -91,4 +91,11 @@ final class EventFilterTest extends TestCase {
 		self::assertFalse( $filter->should_log( self::event( 'content', 'post_updated' ), 'admin' ) );
 		self::assertTrue( $filter->should_log( self::event( 'auth', 'wp_login_failed', 'warning' ), 'front' ) );
 	}
+
+	public function test_role_exclusion_does_not_fall_back_to_current_user_when_roles_are_absent(): void {
+		$filter = new EventFilter( Config::from_array( [ 'excluded_roles' => [ 'customer' ] ] ) );
+		Functions\when( 'wp_get_current_user' )->justReturn( new \WP_User( [ 'ID' => 9, 'roles' => [ 'customer' ] ] ) );
+
+		self::assertTrue( $filter->should_log( self::event( 'auth', 'password_reset_requested' ), 'front', null ) );
+	}
 }

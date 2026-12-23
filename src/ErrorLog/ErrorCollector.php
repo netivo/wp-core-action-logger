@@ -11,6 +11,7 @@ use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Payload\ErrorPayload;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\ErrorQueue;
+use Netivo\Module\ActionLogger\Transport\Status;
 use Throwable;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -91,6 +92,7 @@ class ErrorCollector {
 	 * @param Client      $client  Ingestion API client.
 	 * @param ErrorQueue  $queue   Local fallback queue.
 	 * @param Config|null $config  Optional configuration (used to skip redundant tailed PHP non-fatals).
+	 * @param Status|null $status  Optional shared delivery status store.
 	 */
 	public function __construct(
 		private readonly FileScanner $scanner,
@@ -98,7 +100,8 @@ class ErrorCollector {
 		private readonly LogParser $parser,
 		private readonly Client $client,
 		private readonly ErrorQueue $queue,
-		private readonly ?Config $config = null
+		private readonly ?Config $config = null,
+		private readonly ?Status $status = null
 	) {
 	}
 
@@ -181,10 +184,17 @@ class ErrorCollector {
 			$payloads           = [];
 			$aggregated         = [];
 			$ordinals           = [];
+			$checkpoints        = [];
 
 			foreach ( $files as $path => $source ) {
-				$chunk = $this->tailer->read( $path );
-				if ( null === $chunk || '' === $chunk['text'] ) {
+				$chunk = $this->tailer->read( $path, false );
+				if ( null === $chunk ) {
+					continue;
+				}
+				if ( isset( $chunk['checkpoint'] ) ) {
+					$checkpoints[ $path ] = $chunk['checkpoint'];
+				}
+				if ( '' === $chunk['text'] ) {
 					continue;
 				}
 
@@ -256,12 +266,25 @@ class ErrorCollector {
 			}
 
 			if ( [] === $payloads ) {
+				foreach ( $checkpoints as $path => $checkpoint ) {
+					$this->tailer->commit( $path, $checkpoint );
+				}
+
 				return 0;
 			}
 
-			$serialized = array_map( static fn ( ErrorPayload $payload ): array => $payload->to_array(), $payloads );
+			$serialized    = array_map( static fn ( ErrorPayload $payload ): array => $payload->to_array(), $payloads );
+			$all_persisted = true;
 			foreach ( array_chunk( $serialized, self::BATCH_SIZE ) as $batch ) {
-				$this->deliver( $batch );
+				if ( ! $this->deliver( $batch ) ) {
+					$all_persisted = false;
+				}
+			}
+
+			if ( $all_persisted ) {
+				foreach ( $checkpoints as $path => $checkpoint ) {
+					$this->tailer->commit( $path, $checkpoint );
+				}
 			}
 
 			return count( $serialized );
@@ -367,17 +390,33 @@ class ErrorCollector {
 
 	/**
 	 * Sends one batch, queuing whatever the API did not accept for the error
-	 * queue worker to retry.
+	 * queue worker to retry, and updates shared delivery status.
 	 *
 	 * @param array<int, array<string, mixed>> $events Serialized error events.
 	 *
-	 * @return void
+	 * @return bool True when every event was delivered, rejected, or confirmed queued.
 	 */
-	private function deliver( array $events ): void {
+	private function deliver( array $events ): bool {
 		$report = $this->client->deliver_errors( $events );
-		if ( [] !== $report['failed'] ) {
-			$failed = array_intersect_key( $events, array_flip( $report['failed'] ) );
-			$this->queue->push( array_values( $failed ), $report['result']->error() );
+
+		if ( [] !== $report['delivered'] ) {
+			$this->status?->record_success();
 		}
+
+		$all_queued = true;
+		if ( [] !== $report['failed'] ) {
+			$failed = array_values( array_intersect_key( $events, array_flip( $report['failed'] ) ) );
+			$pushed = $this->queue->push( $failed, $report['result']->error(), $report['result']->retry_after() );
+			$this->status?->record_failure( $report['result'] );
+			if ( $pushed < count( $failed ) ) {
+				$all_queued = false;
+			}
+		}
+
+		if ( [] !== $report['rejected'] ) {
+			$this->status?->record_dropped( count( $report['rejected'] ), $report['result']->error() );
+		}
+
+		return $all_queued;
 	}
 }

@@ -105,11 +105,36 @@ final class ErrorCollectorTest extends TestCase {
 			]
 		);
 		$queue = Mockery::mock( ErrorQueue::class );
-		$queue->shouldReceive( 'push' )->once()->with( Mockery::on( fn ( array $events ): bool => 1 === count( $events ) ), 'network error' );
+		$queue->shouldReceive( 'push' )->once()->with( Mockery::on( fn ( array $events ): bool => 1 === count( $events ) ), 'network error', null )->andReturn( 1 );
 
 		$collector = new ErrorCollector( new FileScanner(), new FileTailer(), new LogParser(), $client, $queue );
 
 		$collector->collect();
+		self::assertArrayHasKey( FileTailer::OPTION, $this->options );
+	}
+
+	public function test_does_not_commit_offset_when_queue_push_fails_and_forwards_retry_after_and_status(): void {
+		$log = WP_CONTENT_DIR . '/debug.log';
+		file_put_contents( $log, "[02-Nov-2026 09:00:00 UTC] PHP Fatal error:  Boom in /a.php on line 1\n" );
+
+		$client = Mockery::mock( Client::class );
+		$client->shouldReceive( 'deliver_errors' )->once()->andReturnUsing(
+			fn ( array $events ): array => [
+				'delivered' => [],
+				'failed'    => array_keys( $events ),
+				'rejected'  => [],
+				'result'    => new DeliveryResult( DeliveryResult::RETRY, 429, 'rate limited', 120 ),
+			]
+		);
+		$queue = Mockery::mock( ErrorQueue::class );
+		$queue->shouldReceive( 'push' )->once()->with( Mockery::type( 'array' ), 'rate limited', 120 )->andReturn( 0 );
+		$status = new \Netivo\Module\ActionLogger\Transport\Status();
+
+		$collector = new ErrorCollector( new FileScanner(), new FileTailer(), new LogParser(), $client, $queue, null, $status );
+		$collector->collect();
+
+		self::assertArrayNotHasKey( FileTailer::OPTION, $this->options );
+		self::assertSame( 'rate limited', $status->all()['last_error'] );
 	}
 
 	public function test_returns_zero_and_calls_nothing_when_no_log_files_exist(): void {

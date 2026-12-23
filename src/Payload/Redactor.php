@@ -28,7 +28,7 @@ final class Redactor {
 	/**
 	 * Keys whose values must never be sent (passwords, secrets, cookies, card data).
 	 */
-	private const SENSITIVE_KEY = '/(passw(or)?d|passphrase|^pass$|^pwd$|^user_pass$|secret|token|api[_-]?key|cookie|session|authorization|auth[_-]?(key|salt)|nonce|^salt$|private[_-]?key|card[_-]?(number|num)|^cc[_-]?(num|number)$|cvv|cvc|security[_-]?code)/i';
+	private const SENSITIVE_KEY = '/(passw(or)?d|passphrase|^pass$|^pwd$|^user_pass$|user_activation_key|smtp[_-]?pass|db[_-]?pass|access[_-]?key|wp[_-]?salt|logged_in_(key|salt)|secure_auth_salt|signing[_-]?key|secret|token|api[_-]?key|cookie|session|authorization|auth[_-]?(key|salt)|nonce|^salt$|private[_-]?key|card[_-]?(number|num)|^cc[_-]?(num|number)$|cvv|cvc|security[_-]?code|iban|^ssn$|^pesel$|^nip$|^pin$|^otp$|^totp$|recovery[_-]?codes)/i';
 
 	/**
 	 * Deepest nesting level that is copied; anything deeper is masked.
@@ -42,13 +42,26 @@ final class Redactor {
 	private const CREDENTIAL_PATTERNS = [
 		'/nt_live_[0-9a-f]{32}/i',
 		'/eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/',
-		'/\bBearer\s+[A-Za-z0-9._~+\/=-]{16,}/i',
+		'/(?<![A-Za-z0-9])Bearer\s+[A-Za-z0-9._~+\/=-]{16,}/i',
 		'/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/s',
-		// Userinfo of a URL (https://user:pass@host): only the credentials are replaced.
-		'/(?<=:\/\/)[^\s\/:@]+:[^\s\/@]*(?=@)/',
-		// Secret query-string values (reset links, signed URLs, referers): the parameter name stays.
-		'/(?<=[?&]key=|[?&]pwd=|[?&]pass=|[?&]password=|[?&]token=|[?&]auth=|[?&]signature=|[?&]sig=|[?&]secret=|[?&]api_key=|[?&]apikey=|[?&]access_token=)[^&\s#"\'<>]+/i',
 	];
+
+	/**
+	 * Credentials embedded in URLs and query/key-value strings; keeps non-secret context.
+	 *
+	 * @var array<string, string>
+	 */
+	private const CONTEXTUAL_PATTERNS = [
+		// https://user:pass@host or https://token@host -> https://[REDACTED]@host
+		'/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s\/@?#]+@/i' => '$1' . self::REDACTED . '@',
+		// Query-string and key-value credential pairs (keeps the parameter name).
+		'/(?<![A-Za-z0-9])((?:[a-z0-9]+[_-])*(?:key|pwd|pass|password|secret|token|auth|signature|sig))=[^\s&#"\'<>]+/i' => '$1=' . self::REDACTED,
+	];
+
+	/**
+	 * Candidate 13-19 digit card numbers embedded inside prose strings.
+	 */
+	private const EMBEDDED_CARD_PATTERN = '/(?<![0-9A-Za-z-])\d(?:[ -]?\d){12,18}(?![0-9A-Za-z-])/';
 
 	/**
 	 * HTTP Basic credentials: `Basic` followed by base64 of `user:password`.
@@ -108,6 +121,9 @@ final class Redactor {
 	public static function mask_credentials( string $value ): string {
 		$masked = preg_replace( self::CREDENTIAL_PATTERNS, self::REDACTED, $value );
 		if ( null !== $masked ) {
+			$masked = preg_replace( array_keys( self::CONTEXTUAL_PATTERNS ), array_values( self::CONTEXTUAL_PATTERNS ), $masked );
+		}
+		if ( null !== $masked ) {
 			// Only values decoding to `user:password` are masked, so prose such as "Basic configuration" survives.
 			$masked = preg_replace_callback(
 				self::BASIC_CREDENTIALS,
@@ -116,6 +132,13 @@ final class Redactor {
 
 					return ( false !== $decoded && str_contains( $decoded, ':' ) ) ? self::REDACTED : $match[0];
 				},
+				$masked
+			);
+		}
+		if ( null !== $masked ) {
+			$masked = preg_replace_callback(
+				self::EMBEDDED_CARD_PATTERN,
+				static fn ( array $match ): string => self::looks_like_card_number( $match[0] ) ? self::REDACTED : $match[0],
 				$masked
 			);
 		}

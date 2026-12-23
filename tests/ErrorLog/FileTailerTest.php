@@ -151,4 +151,21 @@ final class FileTailerTest extends TestCase {
 		self::assertArrayHasKey( $kept, $state );
 		self::assertArrayNotHasKey( $dropped, $state );
 	}
+
+	public function test_deferred_read_does_not_persist_offset_until_commit(): void {
+		$path   = $this->write( 'debug.log', "line one\n" );
+		$tailer = new FileTailer();
+
+		$first = $tailer->read( $path, false );
+		self::assertSame( "line one\n", $first['text'] );
+		self::assertArrayNotHasKey( FileTailer::OPTION, $this->options );
+
+		// Re-reading without commit replays the same bytes.
+		$replay = $tailer->read( $path, false );
+		self::assertSame( "line one\n", $replay['text'] );
+
+		$tailer->commit( $path, $first['checkpoint'] );
+		$after = $tailer->read( $path, false );
+		self::assertSame( '', $after['text'] );
+	}
 }

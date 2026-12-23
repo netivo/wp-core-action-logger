@@ -108,7 +108,8 @@ class AuthListener extends AbstractListener {
 			return;
 		}
 
-		$this->log( 'auth', 'wp_logout', $this->user_entity( $user ), null, [], 'info', $this->actor_for( $user ), array_values( $user->roles ) );
+		$roles = array_values( $user->roles );
+		$this->log( 'auth', 'wp_logout', $this->user_entity( $user ), null, [ 'roles' => $roles ], 'info', $this->actor_for( $user ), $roles );
 	}
 
 	/**
@@ -264,12 +265,12 @@ class AuthListener extends AbstractListener {
 		}
 		$route = explode( '?', $raw_uri, 2 )[0];
 		$route = explode( '#', $route, 2 )[0];
-		$route = '' === $route ? '/' : substr( $route, 0, 500 );
+		$route = '' === $route ? '/' : $this->truncate( $route, 500 );
 
 		$metadata = [
 			'reason'  => '' !== $reason ? $reason : 'rest_auth_error',
 			'route'   => $route,
-			'message' => substr( Redactor::mask_credentials( sanitize_text_field( $result->get_error_message() ) ), 0, 300 ),
+			'message' => $this->truncate( Redactor::mask_credentials( sanitize_text_field( $result->get_error_message() ) ), 300 ),
 		];
 		if ( $suppressed > 0 ) {
 			$metadata['repeated_attempts'] = $suppressed;
@@ -297,7 +298,7 @@ class AuthListener extends AbstractListener {
 	 * @return void
 	 */
 	public function xmlrpc_called( string $method ): void {
-		$clean_method = substr( sanitize_text_field( $method ), 0, 150 );
+		$clean_method = $this->truncate( sanitize_text_field( $method ), 150 );
 		$suppressed   = $this->throttle_bucket( self::XMLRPC_THROTTLE_PREFIX, '' !== $clean_method ? $clean_method : 'xmlrpc' );
 		if ( null === $suppressed ) {
 			return;
@@ -333,7 +334,7 @@ class AuthListener extends AbstractListener {
 	 */
 	public function password_reset_requested( string $user_login ): void {
 		$roles = null;
-		if ( [] !== $this->filter->excluded_roles() && function_exists( 'get_user_by' ) ) {
+		if ( function_exists( 'get_user_by' ) ) {
 			$user = get_user_by( 'login', $user_login );
 			if ( ! $user instanceof WP_User && str_contains( $user_login, '@' ) ) {
 				$user = get_user_by( 'email', $user_login );
@@ -343,8 +344,9 @@ class AuthListener extends AbstractListener {
 			}
 		}
 
-		$label = $this->loggable_username( $user_login );
-		$this->log( 'auth', 'password_reset_requested', [ 'type' => 'user', 'title' => $label ], null, [], 'info', $this->anonymous( $label ), $roles );
+		$label    = $this->loggable_username( $user_login );
+		$metadata = null !== $roles ? [ 'roles' => $roles ] : [];
+		$this->log( 'auth', 'password_reset_requested', [ 'type' => 'user', 'title' => $label ], null, $metadata, 'info', $this->anonymous( $label ), $roles );
 	}
 
 	/**
@@ -355,7 +357,8 @@ class AuthListener extends AbstractListener {
 	 * @return void
 	 */
 	public function password_reset( WP_User $user ): void {
-		$this->log( 'auth', 'password_reset', $this->user_entity( $user ), null, [], 'warning', $this->actor_for( $user ), array_values( $user->roles ) );
+		$roles = array_values( $user->roles );
+		$this->log( 'auth', 'password_reset', $this->user_entity( $user ), null, [ 'roles' => $roles ], 'warning', $this->actor_for( $user ), $roles );
 	}
 
 	/**
@@ -424,5 +427,21 @@ class AuthListener extends AbstractListener {
 	 */
 	private function application_password( array $item ): array {
 		return array_intersect_key( $item, array_flip( [ 'uuid', 'name', 'app_id' ] ) );
+	}
+
+	/**
+	 * Truncates a string to `$max` UTF-8 characters.
+	 *
+	 * @param string $value Input string.
+	 * @param int    $max   Maximum character length.
+	 *
+	 * @return string
+	 */
+	private function truncate( string $value, int $max ): string {
+		if ( function_exists( 'mb_substr' ) ) {
+			return mb_substr( $value, 0, $max, 'UTF-8' );
+		}
+
+		return strlen( $value ) > $max ? substr( $value, 0, $max ) : $value;
 	}
 }

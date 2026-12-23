@@ -90,11 +90,19 @@ final class RedactorTest extends TestCase {
 	}
 
 	public function test_detects_sensitive_key_names(): void {
-		foreach ( [ 'password', 'pwd', 'user_pass', 'auth_key', 'nonce', 'card_number', 'cvv', 'Authorization' ] as $key ) {
+		foreach ( [ 'password', 'pwd', 'user_pass', 'user_activation_key', 'smtp_pass', 'db_pass', 'access_key', 'wp_salt', 'logged_in_key', 'secure_auth_salt', 'signing_key', 'auth_key', 'nonce', 'card_number', 'cvv', 'iban', 'ssn', 'pesel', 'nip', 'pin', 'otp', 'totp', 'recovery_codes', 'Authorization' ] as $key ) {
 			self::assertTrue( Redactor::is_sensitive_key( $key ), $key );
 		}
 		foreach ( [ 'post_title', 'passenger', 'compass', 'email' ] as $key ) {
 			self::assertFalse( Redactor::is_sensitive_key( $key ), $key );
 		}
+	}
+
+	public function test_masks_token_userinfo_bare_key_values_and_embedded_card_numbers(): void {
+		self::assertSame( 'fetch https://[REDACTED]@example.com/hook', Redactor::redact( 'fetch https://ghp_secret_token@example.com/hook' ) );
+		self::assertSame( 'config password=[REDACTED] secret=[REDACTED]', Redactor::redact( 'config password=my-pass secret=my-secret' ) );
+		self::assertSame( 'Card [REDACTED] declined', Redactor::redact( 'Card 4111-1111-1111-1111 declined' ) );
+		self::assertSame( 'Ref 4111111111111112 ok', Redactor::redact( 'Ref 4111111111111112 ok' ) );
+		self::assertSame( 'Order 11111111-2222-3333-4444-555555555555 failed', Redactor::redact( 'Order 11111111-2222-3333-4444-555555555555 failed' ) );
 	}
 }

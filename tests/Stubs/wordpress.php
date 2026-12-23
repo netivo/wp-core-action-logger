@@ -172,6 +172,10 @@ if ( ! class_exists( 'wpdb' ) ) {
 			return array_shift( $this->results['get_var'] );
 		}
 
+		public function esc_like( string $text ): string {
+			return addcslashes( $text, '_%\\' );
+		}
+
 		public function get_charset_collate(): string {
 			return 'DEFAULT CHARACTER SET utf8mb4';
 		}

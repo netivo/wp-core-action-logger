@@ -330,19 +330,34 @@ class LogParser {
 			return null;
 		}
 
-		// WordPress debug.log always logs UTC; drop the trailing zone name rather
-		// than rely on createFromFormat()'s inconsistent handling of "T".
-		$clean = trim( (string) preg_replace( '/\s+[A-Za-z]{2,5}$/', '', $raw ) );
-		$dt    = DateTimeImmutable::createFromFormat( 'd-M-Y H:i:s', $clean, new DateTimeZone( 'UTC' ) );
+		$utc = new DateTimeZone( 'UTC' );
 
+		// Preserve explicit timezone abbreviations or offsets (e.g. "CET", "Europe/Warsaw", "+02:00")
+		// and convert them to UTC rather than stripping them and assuming UTC.
+		$dt = DateTimeImmutable::createFromFormat( 'd-M-Y H:i:s e', $raw );
 		if ( false === $dt ) {
-			$dt = DateTimeImmutable::createFromFormat( 'D M d H:i:s.u Y', $raw, new DateTimeZone( 'UTC' ) );
+			$dt = DateTimeImmutable::createFromFormat( 'd-M-Y H:i:s T', $raw );
+		}
+		if ( false === $dt && 1 === preg_match( '/^(?<base>\d{2}-[A-Za-z]{3}-\d{4}\s+\d{2}:\d{2}:\d{2})\s+(?<tz>\S+)$/', $raw, $m ) ) {
+			try {
+				$tz = new DateTimeZone( $m['tz'] );
+				$dt = DateTimeImmutable::createFromFormat( 'd-M-Y H:i:s', $m['base'], $tz );
+			} catch ( Exception ) {
+				$dt = false;
+			}
 		}
 		if ( false === $dt ) {
-			$dt = DateTimeImmutable::createFromFormat( 'D M d H:i:s Y', $raw, new DateTimeZone( 'UTC' ) );
+			$clean = trim( (string) preg_replace( '/\s+[A-Za-z]{2,5}$/', '', $raw ) );
+			$dt    = DateTimeImmutable::createFromFormat( 'd-M-Y H:i:s', $clean, $utc );
+		}
+		if ( false === $dt ) {
+			$dt = DateTimeImmutable::createFromFormat( 'D M d H:i:s.u Y', $raw, $utc );
+		}
+		if ( false === $dt ) {
+			$dt = DateTimeImmutable::createFromFormat( 'D M d H:i:s Y', $raw, $utc );
 		}
 
-		return false === $dt ? null : $dt->format( 'Y-m-d\TH:i:s.v\Z' );
+		return false === $dt ? null : $dt->setTimezone( $utc )->format( 'Y-m-d\TH:i:s.v\Z' );
 	}
 
 	/**

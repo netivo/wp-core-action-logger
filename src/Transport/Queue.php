@@ -72,6 +72,11 @@ class Queue {
 	public const MAX_BACKOFF = 3600;
 
 	/**
+	 * Target maximum SQL payload size per multi-row INSERT statement (512 KB).
+	 */
+	public const MAX_INSERT_BYTES = 524288;
+
+	/**
 	 * Database connection.
 	 *
 	 * @var wpdb
@@ -137,6 +142,12 @@ class Queue {
 ) {$charset};"
 		);
 
+		// Only cache DB_VERSION when the table actually exists so failed installs retry next request.
+		$found = $this->db->get_var( $this->db->prepare( 'SHOW TABLES LIKE %s', $this->db->esc_like( $table ) ) );
+		if ( $found !== $table ) {
+			return;
+		}
+
 		// Autoloaded: install() runs on every request and must not cost a query.
 		update_option( $this->version_option, self::DB_VERSION, true );
 	}
@@ -151,47 +162,85 @@ class Queue {
 	 * @return int Number of stored events.
 	 */
 	public function push( array $events, string $last_error = '', ?int $retry_after_seconds = null ): int {
-		$rows        = [];
-		$values      = [];
-		$now_ts      = time();
-		$now         = gmdate( 'Y-m-d H:i:s', $now_ts );
-		$error       = '' === $last_error ? null : substr( $last_error, 0, 1000 );
-		$next_at     = ( null !== $retry_after_seconds && $retry_after_seconds > 0 )
+		$now_ts  = time();
+		$now     = gmdate( 'Y-m-d H:i:s', $now_ts );
+		$error   = '' === $last_error ? null : ( function_exists( 'mb_substr' ) ? mb_substr( $last_error, 0, 1000, 'UTF-8' ) : substr( $last_error, 0, 1000 ) );
+		$next_at = ( null !== $retry_after_seconds && $retry_after_seconds > 0 )
 			? gmdate( 'Y-m-d H:i:s', $now_ts + min( self::MAX_BACKOFF, max( 1, $retry_after_seconds ) ) )
 			: null;
+
+		$chunks      = [];
+		$chunk_rows  = [];
+		$chunk_vals  = [];
+		$chunk_bytes = 0;
 
 		foreach ( $events as $event ) {
 			$json = wp_json_encode( $event );
 			if ( false === $json ) {
 				continue;
 			}
-			$rows[]   = ( null === $next_at ? '(%s, %d, %d, %s, ' : '(%s, %d, %d, %s, %s, ' ) . ( null === $error ? 'NULL' : '%s' ) . ')';
-			$values[] = $json;
-			$values[] = self::priority_of( $event );
-			$values[] = null === $error ? 0 : 1;
-			$values[] = $now;
+			$row_bytes = strlen( $json ) + 64 + ( null === $error ? 0 : strlen( $error ) );
+			if ( [] !== $chunk_rows && $chunk_bytes + $row_bytes > self::MAX_INSERT_BYTES ) {
+				$chunks[]    = [
+					'rows'   => $chunk_rows,
+					'values' => $chunk_vals,
+				];
+				$chunk_rows  = [];
+				$chunk_vals  = [];
+				$chunk_bytes = 0;
+			}
+			$chunk_rows[] = ( null === $next_at ? '(%s, %d, %d, %s, ' : '(%s, %d, %d, %s, %s, ' ) . ( null === $error ? 'NULL' : '%s' ) . ')';
+			$chunk_vals[] = $json;
+			$chunk_vals[] = self::priority_of( $event );
+			$chunk_vals[] = null === $error ? 0 : 1;
+			$chunk_vals[] = $now;
 			if ( null !== $next_at ) {
-				$values[] = $next_at;
+				$chunk_vals[] = $next_at;
 			}
 			if ( null !== $error ) {
-				$values[] = $error;
+				$chunk_vals[] = $error;
 			}
+			$chunk_bytes += $row_bytes;
 		}
 
-		if ( [] === $rows ) {
+		if ( [] !== $chunk_rows ) {
+			$chunks[] = [
+				'rows'   => $chunk_rows,
+				'values' => $chunk_vals,
+			];
+		}
+
+		if ( [] === $chunks ) {
 			return 0;
 		}
 
-		$columns = null === $next_at
+		$columns  = null === $next_at
 			? '(event_payload, priority, attempts, created_at, last_error)'
 			: '(event_payload, priority, attempts, created_at, next_attempt_at, last_error)';
-		$sql     = "INSERT INTO %i {$columns} VALUES " . implode( ', ', $rows );
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders are built above and filled by prepare().
-		$this->db->query( $this->db->prepare( $sql, $this->table(), ...$values ) );
+		$inserted = 0;
+		$failed   = 0;
 
-		$this->trim();
+		foreach ( $chunks as $chunk ) {
+			$sql = "INSERT INTO %i {$columns} VALUES " . implode( ', ', $chunk['rows'] );
+			// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- placeholders are built above and filled by prepare().
+			$result = $this->db->query( $this->db->prepare( $sql, $this->table(), ...$chunk['values'] ) );
+			if ( false === $result ) {
+				$failed += count( $chunk['rows'] );
+			} else {
+				$inserted += count( $chunk['rows'] );
+			}
+		}
 
-		return count( $rows );
+		if ( $failed > 0 ) {
+			$reason = '' !== $this->db->last_error ? $this->db->last_error : 'local queue insert failed';
+			$this->status->record_dropped( $failed, $reason );
+		}
+
+		if ( $inserted > 0 ) {
+			$this->trim();
+		}
+
+		return $inserted;
 	}
 
 	/**

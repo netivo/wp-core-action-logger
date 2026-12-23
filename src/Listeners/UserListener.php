@@ -122,8 +122,9 @@ class UserListener extends AbstractListener {
 			return;
 		}
 
+		$roles    = array_values( $user->roles );
 		$severity = ( $password_changed || isset( $changes['user_email'] ) ) ? 'warning' : 'info';
-		$this->log( 'user', 'profile_updated', $this->user_entity( $user ), $changes, [], $severity, null, array_values( $user->roles ) );
+		$this->log( 'user', 'profile_updated', $this->user_entity( $user ), $changes, [ 'roles' => $roles ], $severity, null, $roles );
 	}
 
 	/**

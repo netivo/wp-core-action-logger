@@ -37,9 +37,10 @@ class ErrorQueue extends Queue {
 	/**
 	 * ErrorQueue constructor.
 	 *
-	 * @param wpdb|null $db Database connection; defaults to the global `$wpdb`.
+	 * @param wpdb|null   $db     Database connection; defaults to the global `$wpdb`.
+	 * @param Status|null $status Optional shared delivery status store.
 	 */
-	public function __construct( ?wpdb $db = null ) {
-		parent::__construct( $db, self::TABLE, self::VERSION_OPTION );
+	public function __construct( ?wpdb $db = null, ?Status $status = null ) {
+		parent::__construct( $db, self::TABLE, self::VERSION_OPTION, $status ?? new Status() );
 	}
 }

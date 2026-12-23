@@ -353,4 +353,37 @@ final class WooCommerceListenerTest extends ListenerTestCase {
 		$this->fire( 'woocommerce_order_status_changed', 501, 'completed', 'cancelled', self::order() );
 		self::assertCount( 1, $this->sink->events );
 	}
+
+	public function test_unmatched_order_stock_check_does_not_suppress_later_manual_stock_edit(): void {
+		$this->listenWithConfig( WooCommerceListener::class, [ 'wc_stock_changes' => 'manual_only' ] );
+		Functions\when( 'current_user_can' )->justReturn( true );
+
+		$order_without_product = new class( 777 ) extends WC_Order {
+			/**
+			 * @return array<int, object>
+			 */
+			public function get_items(): array {
+				return [
+					new class {
+						public function get_product_id(): int {
+							return 9999;
+						}
+						public function get_variation_id(): int {
+							return 0;
+						}
+					},
+				];
+			}
+		};
+
+		// Simulate woocommerce_can_reduce_order_stock returning true without firing woocommerce_reduce_order_stock.
+		$this->fire( 'woocommerce_can_reduce_order_stock', true, $order_without_product );
+
+		$manual = self::product( [ 'stock_quantity' => 25 ] );
+		$this->fire( 'woocommerce_before_product_object_save', $manual );
+		$this->fire( 'woocommerce_update_product', 1024, $manual );
+
+		self::assertCount( 1, $this->sink->events );
+		self::assertSame( [ 'stock_quantity' => [ 'old' => 12, 'new' => 25 ] ], $this->last()['changes'] );
+	}
 }

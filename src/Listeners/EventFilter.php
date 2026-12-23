@@ -207,7 +207,7 @@ class EventFilter {
 	}
 
 	/**
-	 * Extracts lowercase role slugs from explicit args, event metadata, or the current user.
+	 * Extracts lowercase role slugs from explicit args or event metadata.
 	 *
 	 * @param EventPayload  $event       Candidate event.
 	 * @param string[]|null $actor_roles Explicit roles.
@@ -220,11 +220,6 @@ class EventFilter {
 			$metadata_roles = $event->metadata()['roles'] ?? null;
 			if ( is_array( $metadata_roles ) ) {
 				$raw = $metadata_roles;
-			} elseif ( function_exists( 'wp_get_current_user' ) ) {
-				$user = wp_get_current_user();
-				if ( $user->exists() ) {
-					$raw = $user->roles;
-				}
 			}
 		}
 

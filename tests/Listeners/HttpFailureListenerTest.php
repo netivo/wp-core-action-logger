@@ -95,4 +95,16 @@ final class HttpFailureListenerTest extends ListenerTestCase {
 		self::assertSame( 'warning', $this->sink->events[0]->to_array()['severity'] );
 		self::assertSame( 'critical', $this->sink->events[1]->to_array()['severity'] );
 	}
+
+	public function test_truncates_multibyte_http_error_message_and_title_without_breaking_utf8(): void {
+		$path = '/' . str_repeat( 'ąęć', 100 );
+		$err  = new WP_Error( 'http_request_failed', str_repeat( 'żółć', 150 ) );
+
+		$this->fire( 'http_api_debug', $err, 'response', 'WP_Http_Curl', [ 'method' => 'GET' ], 'https://vendor.example' . $path );
+
+		$event = $this->last();
+		self::assertSame( 250, mb_strlen( $event['entity']['title'], 'UTF-8' ) );
+		self::assertSame( 500, mb_strlen( $event['metadata']['error_message'], 'UTF-8' ) );
+		self::assertNotFalse( json_encode( $event ) );
+	}
 }

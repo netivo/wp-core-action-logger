@@ -73,4 +73,17 @@ final class MailListenerTest extends ListenerTestCase {
 		$this->fire( 'wp_mail_failed', $error );
 		self::assertSame( 'info', $this->sink->events[3]->severity() );
 	}
+
+	public function test_truncates_multibyte_subject_and_error_message_without_breaking_utf8(): void {
+		$subject = str_repeat( 'łódź', 40 );
+		$message = str_repeat( 'błąd', 150 );
+		$error   = new WP_Error( 'wp_mail_failed', $message, [ 'to' => 'ops@example.com', 'subject' => $subject ] );
+
+		$this->fire( 'wp_mail_failed', $error );
+
+		$event = $this->last();
+		self::assertSame( 120, mb_strlen( $event['entity']['title'], 'UTF-8' ) );
+		self::assertSame( 500, mb_strlen( $event['metadata']['error_message'], 'UTF-8' ) );
+		self::assertNotFalse( json_encode( $event ) );
+	}
 }

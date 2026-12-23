@@ -33,9 +33,51 @@ final class QueueTest extends TestCase {
 			->once()
 			->with( \Mockery::on( static fn ( string $sql ): bool => str_contains( $sql, 'CREATE TABLE wp_nt_action_log_queue' ) && str_contains( $sql, 'PRIMARY KEY  (id)' ) && str_contains( $sql, 'priority tinyint' ) ) );
 		Functions\expect( 'update_option' )->once()->with( Queue::VERSION_OPTION, Queue::DB_VERSION, true );
+		$this->db->results['get_var'] = [ 'wp_nt_action_log_queue' ];
 
 		$this->queue->install();
 		$this->queue->install();
+	}
+
+	public function test_install_does_not_cache_version_when_table_missing(): void {
+		$upgrade = ABSPATH . 'wp-admin/includes/upgrade.php';
+		if ( ! file_exists( $upgrade ) ) {
+			mkdir( dirname( $upgrade ), 0777, true );
+			file_put_contents( $upgrade, '<?php' );
+		}
+
+		Functions\expect( 'get_option' )->once()->with( Queue::VERSION_OPTION )->andReturn( false );
+		Functions\expect( 'dbDelta' )->once();
+		Functions\expect( 'update_option' )->never();
+		$this->db->results['get_var'] = [ null ];
+
+		$this->queue->install();
+	}
+
+	public function test_push_chunks_large_inserts_and_records_dropped_on_db_failure(): void {
+		$status = new \Netivo\Module\ActionLogger\Transport\Status();
+		$queue  = new Queue( $this->db, Queue::TABLE, Queue::VERSION_OPTION, $status );
+		$big    = str_repeat( 'x', 300000 );
+		$stored = [];
+		Functions\when( 'get_option' )->justReturn( [] );
+		Functions\when( 'update_option' )->alias(
+			static function ( string $name, mixed $value ) use ( &$stored ): bool {
+				$stored = $value;
+
+				return true;
+			}
+		);
+
+		$this->db->results['query']   = [ 1, 1 ];
+		$this->db->results['get_var'] = [ '2' ];
+		self::assertSame( 2, $queue->push( [ [ 'note' => $big ], [ 'note' => $big ] ] ) );
+		self::assertStringStartsWith( 'INSERT INTO', $this->db->queries[0] );
+		self::assertStringStartsWith( 'INSERT INTO', $this->db->queries[1] );
+
+		$this->db->last_error       = 'disk full';
+		$this->db->results['query'] = [ false ];
+		self::assertSame( 0, $queue->push( [ [ 'note' => 'small' ] ] ) );
+		self::assertSame( 1, $stored['dropped_total'] );
 	}
 
 	public function test_pushes_events_in_one_insert_with_priority_and_skips_trim_when_within_the_cap(): void {

@@ -162,4 +162,12 @@ final class LogParserTest extends TestCase {
 		self::assertSame( 'Real warning', $entries[0]['message'] );
 		self::assertNull( $entries[0]['stack_trace'] );
 	}
+
+	public function test_converts_non_utc_php_log_timestamps_to_utc(): void {
+		$cet    = $this->parser->parse( "[02-Nov-2026 15:15:02 CET] PHP Warning:  Winter in /a.php on line 1\n" );
+		$warsaw = $this->parser->parse( "[02-Jul-2026 16:15:02 Europe/Warsaw] PHP Warning:  Summer in /a.php on line 1\n" );
+
+		self::assertSame( '2026-11-02T14:15:02.000Z', $cet[0]['occurred_at'] );
+		self::assertSame( '2026-07-02T14:15:02.000Z', $warsaw[0]['occurred_at'] );
+	}
 }

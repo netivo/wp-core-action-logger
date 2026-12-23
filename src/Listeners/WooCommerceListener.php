@@ -146,11 +146,13 @@ class WooCommerceListener extends AbstractListener {
 	private array $disabled_webhooks = [];
 
 	/**
-	 * Nesting depth of WooCommerce order stock adjustment loops (`wc_reduce_stock_levels` / `wc_restore_stock_levels`).
+	 * Active order stock adjustment scopes tracked from `woocommerce_can_reduce_order_stock`
+	 * / `woocommerce_can_restore_order_stock` until the matching finish action runs.
+	 * Keyed by order ID (or synthetic key when no order object is passed).
 	 *
-	 * @var int
+	 * @var array<int|string, array<int, true>|null>
 	 */
-	private int $order_stock_depth = 0;
+	private array $active_order_stock = [];
 
 	/**
 	 * Hooks the listener into WordPress.
@@ -165,8 +167,8 @@ class WooCommerceListener extends AbstractListener {
 
 		$this->observe( 'woocommerce_can_reduce_order_stock', 'order_stock_started', 999, 2 );
 		$this->observe( 'woocommerce_can_restore_order_stock', 'order_stock_started', 999, 2 );
-		$this->on( 'woocommerce_reduce_order_stock', 'order_stock_finished', 999 );
-		$this->on( 'woocommerce_restore_order_stock', 'order_stock_finished', 999 );
+		$this->on( 'woocommerce_reduce_order_stock', 'order_stock_finished', 999, 1 );
+		$this->on( 'woocommerce_restore_order_stock', 'order_stock_finished', 999, 1 );
 
 		$this->on( 'woocommerce_before_product_object_save', 'product_before_save' );
 		$this->on( 'woocommerce_new_product', 'product_created', 10, 2 );
@@ -193,22 +195,111 @@ class WooCommerceListener extends AbstractListener {
 	 * Tracks entry into WooCommerce order stock reduction or restoration.
 	 *
 	 * @param mixed $can_change Whether stock adjustment will run.
+	 * @param mixed $order      Optional order being adjusted.
 	 *
 	 * @return void
 	 */
-	public function order_stock_started( mixed $can_change ): void {
-		if ( (bool) $can_change ) {
-			++$this->order_stock_depth;
+	public function order_stock_started( mixed $can_change, mixed $order = null ): void {
+		if ( ! (bool) $can_change ) {
+			return;
 		}
+
+		if ( $order instanceof WC_Order ) {
+			$order_id                              = $order->get_id();
+			$this->active_order_stock[ $order_id ] = $this->extract_order_product_ids( $order );
+
+			return;
+		}
+
+		$this->active_order_stock['__anon__'] = null;
 	}
 
 	/**
 	 * Tracks completion of WooCommerce order stock reduction or restoration.
 	 *
+	 * @param mixed $order Optional order that finished stock adjustment.
+	 *
 	 * @return void
 	 */
-	public function order_stock_finished(): void {
-		$this->order_stock_depth = max( 0, $this->order_stock_depth - 1 );
+	public function order_stock_finished( mixed $order = null ): void {
+		if ( $order instanceof WC_Order ) {
+			unset( $this->active_order_stock[ $order->get_id() ] );
+
+			return;
+		}
+
+		unset( $this->active_order_stock['__anon__'] );
+		if ( [] !== $this->active_order_stock ) {
+			array_pop( $this->active_order_stock );
+		}
+	}
+
+	/**
+	 * Extracts product and variation IDs referenced by an order's line items,
+	 * or returns null when the order object does not expose `get_items()`.
+	 *
+	 * @param object $order Order being adjusted.
+	 *
+	 * @return array<int, true>|null
+	 */
+	private function extract_order_product_ids( object $order ): ?array {
+		if ( ! method_exists( $order, 'get_items' ) ) {
+			return null;
+		}
+
+		/** @var mixed $items */
+		$items = $order->get_items();
+		if ( ! is_array( $items ) ) {
+			return null;
+		}
+
+		$ids = [];
+		/** @var mixed $item */
+		foreach ( $items as $item ) {
+			if ( ! is_object( $item ) ) {
+				continue;
+			}
+			if ( method_exists( $item, 'get_product_id' ) ) {
+				$pid = (int) $item->get_product_id();
+				if ( $pid > 0 ) {
+					$ids[ $pid ] = true;
+				}
+			}
+			if ( method_exists( $item, 'get_variation_id' ) ) {
+				$vid = (int) $item->get_variation_id();
+				if ( $vid > 0 ) {
+					$ids[ $vid ] = true;
+				}
+			}
+		}
+
+		return $ids;
+	}
+
+	/**
+	 * Returns true when an active order stock adjustment may affect the given product.
+	 *
+	 * @param WC_Product $product Product being saved.
+	 *
+	 * @return bool
+	 */
+	private function is_order_stock_for_product( WC_Product $product ): bool {
+		if ( [] === $this->active_order_stock ) {
+			return false;
+		}
+
+		$product_id = $product->get_id();
+		$parent_id  = $product->get_parent_id();
+		foreach ( $this->active_order_stock as $item_ids ) {
+			if ( null === $item_ids ) {
+				return true;
+			}
+			if ( isset( $item_ids[ $product_id ] ) || ( $parent_id > 0 && isset( $item_ids[ $parent_id ] ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**
@@ -357,7 +448,7 @@ class WooCommerceListener extends AbstractListener {
 			return;
 		}
 
-		$is_order_stock = $this->order_stock_depth > 0;
+		$is_order_stock = $this->is_order_stock_for_product( $product );
 		$has_stock_edit = isset( $changes['stock_quantity'] ) || isset( $changes['stock_status'] );
 		$stock_mode     = $this->filter->wc_stock_changes();
 
@@ -630,7 +721,7 @@ class WooCommerceListener extends AbstractListener {
 
 		if ( $is_error ) {
 			$error_code = (string) $response->get_error_code();
-			$error_msg  = substr( Redactor::mask_credentials( sanitize_text_field( $response->get_error_message() ) ), 0, 500 );
+			$error_msg  = $this->truncate( Redactor::mask_credentials( sanitize_text_field( $response->get_error_message() ) ), 500 );
 			if ( '' !== $error_code ) {
 				$metadata['wp_error_code'] = $error_code;
 			}
@@ -770,7 +861,7 @@ class WooCommerceListener extends AbstractListener {
 		$title = '' !== $name ? $name : ( '' !== $topic ? $topic : ( '' !== $host ? $host : 'Webhook #' . $webhook_id ) );
 
 		return [
-			'title'         => substr( $title, 0, 250 ),
+			'title'         => $this->truncate( $title, 250 ),
 			'topic'         => $topic,
 			'host'          => $host,
 			'path'          => $path,
@@ -984,5 +1075,21 @@ class WooCommerceListener extends AbstractListener {
 			'discount_type' => $coupon->get_discount_type(),
 			'amount'        => $coupon->get_amount(),
 		];
+	}
+
+	/**
+	 * Truncates a string to `$max` UTF-8 characters.
+	 *
+	 * @param string $value Input string.
+	 * @param int    $max   Maximum character length.
+	 *
+	 * @return string
+	 */
+	private function truncate( string $value, int $max ): string {
+		if ( function_exists( 'mb_substr' ) ) {
+			return mb_substr( $value, 0, $max, 'UTF-8' );
+		}
+
+		return strlen( $value ) > $max ? substr( $value, 0, $max ) : $value;
 	}
 }

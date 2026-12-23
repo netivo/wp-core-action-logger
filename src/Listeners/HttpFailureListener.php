@@ -152,13 +152,10 @@ class HttpFailureListener extends AbstractListener {
 			: 'GET';
 
 		$error_message = $is_error
-			? substr( Redactor::mask_credentials( sanitize_text_field( $response->get_error_message() ) ), 0, 500 )
+			? $this->truncate( Redactor::mask_credentials( sanitize_text_field( $response->get_error_message() ) ), 500 )
 			: '';
 
-		$title = $host . ( '' !== $path ? $path : '/' );
-		if ( strlen( $title ) > self::MAX_TITLE_LENGTH ) {
-			$title = substr( $title, 0, self::MAX_TITLE_LENGTH );
-		}
+		$title = $this->truncate( $host . ( '' !== $path ? $path : '/' ), self::MAX_TITLE_LENGTH );
 
 		$metadata = [
 			'method'      => $method,
@@ -211,5 +208,21 @@ class HttpFailureListener extends AbstractListener {
 		}
 
 		return false;
+	}
+
+	/**
+	 * Truncates a string to `$max` UTF-8 characters.
+	 *
+	 * @param string $value Input string.
+	 * @param int    $max   Maximum character length.
+	 *
+	 * @return string
+	 */
+	private function truncate( string $value, int $max ): string {
+		if ( function_exists( 'mb_substr' ) ) {
+			return mb_substr( $value, 0, $max, 'UTF-8' );
+		}
+
+		return strlen( $value ) > $max ? substr( $value, 0, $max ) : $value;
 	}
 }
