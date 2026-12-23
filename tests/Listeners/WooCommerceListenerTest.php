@@ -143,6 +143,27 @@ final class WooCommerceListenerTest extends ListenerTestCase {
 		self::assertSame( 'warning', $this->last()['severity'] );
 	}
 
+	public function test_suppresses_cascaded_variation_deletions_and_caps_bulk_variation_removals(): void {
+		$this->fire( 'before_delete_post', 200, new WP_Post( [ 'ID' => 200, 'post_type' => 'product', 'post_title' => 'Parent' ] ) );
+		// Child variations of deleted parent product are skipped.
+		$this->fire( 'before_delete_post', 201, new WP_Post( [ 'ID' => 201, 'post_type' => 'product_variation', 'post_parent' => 200, 'post_title' => 'Child 1' ] ) );
+		$this->fire( 'before_delete_post', 202, new WP_Post( [ 'ID' => 202, 'post_type' => 'product_variation', 'post_parent' => 200, 'post_title' => 'Child 2' ] ) );
+		self::assertSame( [ 'product_deleted' ], $this->sink->actions() );
+
+		// Independent variation deletions are capped at MAX_VARIATION_REMOVALS_PER_REQUEST.
+		for ( $i = 1; $i <= WooCommerceListener::MAX_VARIATION_REMOVALS_PER_REQUEST + 5; $i++ ) {
+			$this->fire(
+				'before_delete_post',
+				500 + $i,
+				new WP_Post( [ 'ID' => 500 + $i, 'post_type' => 'product_variation', 'post_parent' => 999, 'post_title' => 'Var ' . $i ] )
+			);
+		}
+
+		self::assertCount( 1 + WooCommerceListener::MAX_VARIATION_REMOVALS_PER_REQUEST, $this->sink->events );
+		self::assertTrue( $this->last()['metadata']['batch_capped'] ?? false );
+		self::assertSame( WooCommerceListener::MAX_VARIATION_REMOVALS_PER_REQUEST, $this->last()['metadata']['cap_limit'] ?? null );
+	}
+
 	public function test_groups_settings_changes_and_masks_gateway_credentials(): void {
 		$_GET['tab']     = 'checkout';
 		$_GET['section'] = 'stripe';

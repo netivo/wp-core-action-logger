@@ -97,6 +97,27 @@ class WooCommerceListener extends AbstractListener {
 	private const WEBHOOK_RATE_CAP_WINDOW_SECONDS = 300;
 
 	/**
+	 * Maximum `product_variation_deleted` / `product_variation_trashed` events
+	 * logged per PHP request so bulk syncs do not flood `action_logs`.
+	 */
+	public const MAX_VARIATION_REMOVALS_PER_REQUEST = 10;
+
+	/**
+	 * Product IDs deleted/trashed in this request, used to suppress cascaded
+	 * child variation removal events.
+	 *
+	 * @var array<int, true>
+	 */
+	private array $deleting_product_ids = [];
+
+	/**
+	 * Per-verb count of variation removals logged during this request.
+	 *
+	 * @var array<string, int>
+	 */
+	private array $variation_removal_counts = [];
+
+	/**
 	 * Pending product/coupon changes captured before save, keyed by "<kind>:<id>".
 	 *
 	 * @var array<string, array<string, array{old: mixed, new: mixed}>>
@@ -819,6 +840,26 @@ class WooCommerceListener extends AbstractListener {
 			return;
 		}
 
+		$metadata = [];
+		if ( 'product' === $post->post_type ) {
+			$this->deleting_product_ids[ (int) $post->ID ] = true;
+		} elseif ( 'product_variation' === $post->post_type ) {
+			if ( $post->post_parent > 0 && isset( $this->deleting_product_ids[ (int) $post->post_parent ] ) ) {
+				return;
+			}
+			$count                                 = ( $this->variation_removal_counts[ $verb ] ?? 0 ) + 1;
+			$this->variation_removal_counts[ $verb ] = $count;
+			if ( $count > self::MAX_VARIATION_REMOVALS_PER_REQUEST ) {
+				return;
+			}
+			if ( $count === self::MAX_VARIATION_REMOVALS_PER_REQUEST ) {
+				$metadata = [
+					'batch_capped' => true,
+					'cap_limit'    => self::MAX_VARIATION_REMOVALS_PER_REQUEST,
+				];
+			}
+		}
+
 		$this->log(
 			'woocommerce',
 			$kinds[ $post->post_type ] . '_' . $verb,
@@ -829,7 +870,7 @@ class WooCommerceListener extends AbstractListener {
 				'slug'  => $post->post_name,
 			],
 			null,
-			[],
+			$metadata,
 			'warning'
 		);
 	}
