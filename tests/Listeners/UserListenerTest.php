@@ -180,4 +180,20 @@ final class UserListenerTest extends ListenerTestCase {
 
 		self::assertSame( [ 'user_created', 'user_capabilities_modified', 'user_role_changed', 'user_capabilities_modified' ], $this->sink->actions() );
 	}
+
+	public function test_logs_remove_user_role_and_revoke_super_admin(): void {
+		Functions\when( 'get_userdata' )->justReturn( self::user( [ 'roles' => [ 'editor', 'administrator' ] ] ) );
+
+		$this->fire( 'remove_user_role', 12, 'administrator' );
+		$this->fire( 'updated_user_meta', 7, 12, 'wp_capabilities', [ 'editor' => true ] );
+		$this->fire( 'remove_user_role', 12, 'editor' );
+		$this->fire( 'revoke_super_admin', 12 );
+
+		self::assertSame( [ 'user_role_changed', 'user_role_changed', 'user_super_admin_revoked' ], $this->sink->actions() );
+		self::assertSame( 'critical', $this->sink->events[0]->severity() );
+		self::assertSame( [ 'removed_role' => [ 'old' => 'administrator', 'new' => null ] ], $this->sink->events[0]->changes() );
+		self::assertSame( 'warning', $this->sink->events[1]->severity() );
+		self::assertSame( [ 'removed_role' => [ 'old' => 'editor', 'new' => null ] ], $this->sink->events[1]->changes() );
+		self::assertSame( 'critical', $this->sink->events[2]->severity() );
+	}
 }

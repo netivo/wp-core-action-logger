@@ -31,7 +31,7 @@ class EventFilter {
 	 */
 	private const PROTECTED_ACTIONS = [
 		'auth'        => [ 'wp_login_failed', 'rest_auth_failed', 'xmlrpc_called', 'application_password_created' ],
-		'user'        => [ 'user_role_changed', 'user_super_admin_granted', 'user_deleted', 'user_capabilities_modified' ],
+		'user'        => [ 'user_role_changed', 'user_super_admin_granted', 'user_super_admin_revoked', 'user_deleted', 'user_capabilities_modified' ],
 		'system'      => [ 'file_edited_in_admin', 'suspicious_theme_file' ],
 		'woocommerce' => [ 'payment_gateway_option_changed_oob', 'webhook_disabled' ],
 	];
@@ -39,7 +39,7 @@ class EventFilter {
 	/**
 	 * Core WordPress options covered by the Security Floor.
 	 */
-	private const PROTECTED_OPTIONS = [ 'siteurl', 'home', 'admin_email', 'users_can_register', 'default_role' ];
+	private const PROTECTED_OPTIONS = [ 'siteurl', 'home', 'admin_email', 'new_admin_email', 'users_can_register', 'default_role' ];
 
 	/**
 	 * Routine auth and account events eligible for role-based exclusion.
