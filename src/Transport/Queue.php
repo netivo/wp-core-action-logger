@@ -158,10 +158,11 @@ class Queue {
 	 * @param array<int, array<string, mixed>> $events              Serialized events (EventPayload::to_array()).
 	 * @param string                           $last_error          Why delivery failed, if it was attempted.
 	 * @param int|null                         $retry_after_seconds Optional server `Retry-After` delay in seconds.
+	 * @param bool                             $spend_attempt       False when auth was refused (keeps `attempts = 0`).
 	 *
 	 * @return int Number of stored events.
 	 */
-	public function push( array $events, string $last_error = '', ?int $retry_after_seconds = null ): int {
+	public function push( array $events, string $last_error = '', ?int $retry_after_seconds = null, bool $spend_attempt = true ): int {
 		$now_ts  = time();
 		$now     = gmdate( 'Y-m-d H:i:s', $now_ts );
 		$error   = '' === $last_error ? null : ( function_exists( 'mb_substr' ) ? mb_substr( $last_error, 0, 1000, 'UTF-8' ) : substr( $last_error, 0, 1000 ) );
@@ -192,7 +193,7 @@ class Queue {
 			$chunk_rows[] = ( null === $next_at ? '(%s, %d, %d, %s, ' : '(%s, %d, %d, %s, %s, ' ) . ( null === $error ? 'NULL' : '%s' ) . ')';
 			$chunk_vals[] = $json;
 			$chunk_vals[] = self::priority_of( $event );
-			$chunk_vals[] = null === $error ? 0 : 1;
+			$chunk_vals[] = ( '' === $last_error || ! $spend_attempt ) ? 0 : 1;
 			$chunk_vals[] = $now;
 			if ( null !== $next_at ) {
 				$chunk_vals[] = $next_at;

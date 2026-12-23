@@ -64,7 +64,14 @@ class QueueWorker {
 	private array $after_run = [];
 
 	/**
-	 * Owned lock option value for conditional stale takeover and release.
+	 * Owned lock owner token (suffix after `<heartbeat_ts>:`).
+	 *
+	 * @var string|null
+	 */
+	private ?string $lock_owner = null;
+
+	/**
+	 * Owned lock option value for conditional stale takeover, heartbeat refresh, and release.
 	 *
 	 * @var string|null
 	 */
@@ -184,15 +191,19 @@ class QueueWorker {
 		try {
 			$this->status->record_dropped( $this->queue->drop_exhausted( self::MAX_ATTEMPTS ), 'too many failed delivery attempts' );
 
-			$started = time();
-			for ( $batch = 0; $batch < self::MAX_BATCHES && time() - $started < self::TIME_BUDGET; $batch++ ) {
+			$started  = time();
+			$deadline = $started + self::TIME_BUDGET;
+			for ( $batch = 0; $batch < self::MAX_BATCHES && time() < $deadline; $batch++ ) {
+				if ( ! $this->refresh_lock() ) {
+					break;
+				}
 				$rows = $this->queue->due( self::BATCH_SIZE );
 				if ( [] === $rows ) {
 					break;
 				}
 
 				$events = array_column( $rows, 'payload', 'id' );
-				$report = $this->client->{$this->deliver_method}( $events );
+				$report = $this->client->{$this->deliver_method}( $events, $deadline );
 
 				$this->queue->delete( array_map( 'intval', array_merge( $report['delivered'], $report['rejected'] ) ) );
 				$delivered += count( $report['delivered'] );
@@ -231,9 +242,11 @@ class QueueWorker {
 	 */
 	private function acquire_lock(): bool {
 		$now       = time();
-		$new_value = $now . ':' . bin2hex( random_bytes( 8 ) );
+		$owner     = bin2hex( random_bytes( 8 ) );
+		$new_value = $now . ':' . $owner;
 		// Non-autoloaded, so it never costs a query on ordinary page loads.
 		if ( add_option( $this->lock_key, $new_value, '', false ) ) {
+			$this->lock_owner = $owner;
 			$this->lock_value = $new_value;
 
 			return true;
@@ -253,6 +266,7 @@ class QueueWorker {
 				if ( function_exists( 'wp_cache_delete' ) ) {
 					wp_cache_delete( $this->lock_key, 'options' );
 				}
+				$this->lock_owner = $owner;
 				$this->lock_value = $new_value;
 
 				return true;
@@ -264,12 +278,58 @@ class QueueWorker {
 		// Fallback for minimal environments/tests without $wpdb.
 		delete_option( $this->lock_key );
 		if ( $this->try_add_lock_option( $new_value ) ) {
+			$this->lock_owner = $owner;
 			$this->lock_value = $new_value;
 
 			return true;
 		}
 
 		return false;
+	}
+
+	/**
+	 * Verifies this worker still owns the lock and refreshes its heartbeat timestamp.
+	 *
+	 * @return bool False when the lock was lost to another worker.
+	 */
+	private function refresh_lock(): bool {
+		if ( null === $this->lock_value || null === $this->lock_owner ) {
+			return false;
+		}
+
+		$owned     = $this->lock_value;
+		$new_value = time() . ':' . $this->lock_owner;
+
+		$wpdb = $GLOBALS['wpdb'] ?? null;
+		if ( is_object( $wpdb ) && isset( $wpdb->options ) && is_string( $wpdb->options ) && method_exists( $wpdb, 'query' ) && method_exists( $wpdb, 'prepare' ) ) {
+			if ( function_exists( 'wp_cache_delete' ) ) {
+				wp_cache_delete( $this->lock_key, 'options' );
+			}
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $new_value, $this->lock_key, $owned ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- owner-checked lock heartbeat refresh.
+			if ( 1 === (int) $updated ) {
+				$this->lock_value = $new_value;
+
+				return true;
+			}
+
+			$this->lock_value = null;
+			$this->lock_owner = null;
+
+			return false;
+		}
+
+		$current = get_option( $this->lock_key, null );
+		if ( ! is_scalar( $current ) || (string) $current !== $owned ) {
+			$this->lock_value = null;
+			$this->lock_owner = null;
+
+			return false;
+		}
+
+		update_option( $this->lock_key, $new_value, false );
+		$this->lock_value = $new_value;
+
+		return true;
 	}
 
 	/**
@@ -292,6 +352,7 @@ class QueueWorker {
 	private function release_lock(): void {
 		$owned            = $this->lock_value;
 		$this->lock_value = null;
+		$this->lock_owner = null;
 		if ( null === $owned ) {
 			return;
 		}

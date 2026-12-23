@@ -189,4 +189,26 @@ final class DispatcherTest extends TestCase {
 
 		self::assertSame( 0, $dispatcher->pending() );
 	}
+
+	public function test_stops_flushing_after_unauthorized_and_queues_remaining_chunks_without_spending_attempts(): void {
+		$dispatcher = $this->dispatcher();
+		for ( $i = 0; $i < Dispatcher::BATCH_SIZE + 3; $i++ ) {
+			$dispatcher->dispatch( self::event() );
+		}
+
+		$unauth = new DeliveryResult( DeliveryResult::UNAUTHORIZED, 401, 'Invalid token' );
+		$this->client->expects( 'deliver' )->once()->andReturn(
+			[
+				'delivered' => [],
+				'failed'    => range( 0, Dispatcher::BATCH_SIZE - 1 ),
+				'rejected'  => [],
+				'result'    => $unauth,
+			]
+		);
+		$this->queue->expects( 'push' )->once()->with( Mockery::on( static fn ( array $items ): bool => count( $items ) === Dispatcher::BATCH_SIZE ), 'Invalid token', null, false );
+		$this->queue->expects( 'push' )->once()->with( Mockery::on( static fn ( array $items ): bool => count( $items ) === 3 ), 'Invalid token', null, false );
+		$this->status->expects( 'record_failure' )->once()->with( $unauth );
+
+		$dispatcher->flush();
+	}
 }

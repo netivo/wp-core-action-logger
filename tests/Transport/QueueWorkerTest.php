@@ -49,6 +49,13 @@ final class QueueWorkerTest extends TestCase {
 			}
 		);
 		Functions\when( 'get_option' )->alias( fn ( string $name, mixed $default = false ): mixed => $this->options[ $name ] ?? $default );
+		Functions\when( 'update_option' )->alias(
+			function ( string $name, mixed $value ): bool {
+				$this->options[ $name ] = $value;
+
+				return true;
+			}
+		);
 		Functions\when( 'delete_option' )->alias(
 			function ( string $name ): bool {
 				unset( $this->options[ $name ] );
@@ -111,7 +118,7 @@ final class QueueWorkerTest extends TestCase {
 		$this->queue->expects( 'due' )->times( 3 )->with( QueueWorker::BATCH_SIZE )->andReturn( self::rows( [ 1, 2 ] ), self::rows( [ 3 ] ), [] );
 		$this->client->expects( 'deliver' )
 			->twice()
-			->with( Mockery::on( static fn ( array $events ): bool => isset( $events[1] ) || isset( $events[3] ) ) )
+			->with( Mockery::on( static fn ( array $events ): bool => isset( $events[1] ) || isset( $events[3] ) ), Mockery::type( 'int' ) )
 			->andReturn( self::report( [ 1, 2 ] ), self::report( [ 3 ] ) );
 		$this->queue->expects( 'delete' )->with( [ 1, 2 ] )->once();
 		$this->queue->expects( 'delete' )->with( [ 3 ] )->once();
@@ -219,6 +226,23 @@ final class QueueWorkerTest extends TestCase {
 		);
 
 		$this->worker->drain();
+		self::assertSame( $other_token, $this->options[ QueueWorker::LOCK ] ?? null );
+	}
+
+	public function test_stops_draining_when_lock_ownership_is_lost_before_next_batch(): void {
+		$other_token = ( time() + 1 ) . ':hijacked-token';
+		$this->queue->expects( 'due' )->once()->with( QueueWorker::BATCH_SIZE )->andReturn( self::rows( [ 1 ] ) );
+		$this->client->expects( 'deliver' )->once()->andReturnUsing(
+			function () use ( $other_token ): array {
+				$this->options[ QueueWorker::LOCK ] = $other_token;
+
+				return self::report( [ 1 ] );
+			}
+		);
+		$this->queue->expects( 'delete' )->once()->with( [ 1 ] );
+		$this->status->allows( 'record_success' );
+
+		self::assertSame( 1, $this->worker->drain() );
 		self::assertSame( $other_token, $this->options[ QueueWorker::LOCK ] ?? null );
 	}
 }

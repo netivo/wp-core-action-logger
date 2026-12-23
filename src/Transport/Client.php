@@ -116,12 +116,13 @@ class Client {
 	 * Sends audit events and sorts their keys by outcome. When the API rejects a
 	 * batch, it is bisected so that only the events it actually refuses are given up.
 	 *
-	 * @param array<int|string, array<string, mixed>|object> $events Serialized events keyed by caller ID.
+	 * @param array<int|string, array<string, mixed>|object> $events   Serialized events keyed by caller ID.
+	 * @param int|null                                       $deadline Optional Unix timestamp deadline for background bisection.
 	 *
 	 * @return array{delivered: array<int, int|string>, failed: array<int, int|string>, rejected: array<int, int|string>, result: DeliveryResult}
 	 */
-	public function deliver( array $events ): array {
-		return $this->deliver_with( $events, [ $this, 'send' ] );
+	public function deliver( array $events, ?int $deadline = null ): array {
+		return $this->deliver_with( $events, [ $this, 'send' ], $deadline );
 	}
 
 	/**
@@ -219,12 +220,13 @@ class Client {
 	 * Sends error events and sorts their keys by outcome, with the same bisection
 	 * behaviour as deliver().
 	 *
-	 * @param array<int|string, array<string, mixed>|object> $errors Serialized error events keyed by caller ID.
+	 * @param array<int|string, array<string, mixed>|object> $errors   Serialized error events keyed by caller ID.
+	 * @param int|null                                       $deadline Optional Unix timestamp deadline for background bisection.
 	 *
 	 * @return array{delivered: array<int, int|string>, failed: array<int, int|string>, rejected: array<int, int|string>, result: DeliveryResult}
 	 */
-	public function deliver_errors( array $errors ): array {
-		return $this->deliver_with( $errors, [ $this, 'send_errors' ] );
+	public function deliver_errors( array $errors, ?int $deadline = null ): array {
+		return $this->deliver_with( $errors, [ $this, 'send_errors' ], $deadline );
 	}
 
 	/**
@@ -412,10 +414,11 @@ class Client {
 	 *
 	 * @param array<int|string, array<string, mixed>|object> $events Serialized events keyed by caller ID.
 	 * @param callable(array<int|string, array<string, mixed>|object>): DeliveryResult $send Sends one batch.
+	 * @param int|null $deadline Optional Unix timestamp deadline for background bisection.
 	 *
 	 * @return array{delivered: array<int, int|string>, failed: array<int, int|string>, rejected: array<int, int|string>, result: DeliveryResult}
 	 */
-	private function deliver_with( array $events, callable $send ): array {
+	private function deliver_with( array $events, callable $send, ?int $deadline = null ): array {
 		$report = [
 			'delivered' => [],
 			'failed'    => [],
@@ -423,6 +426,13 @@ class Client {
 			'result'    => new DeliveryResult( DeliveryResult::DELIVERED ),
 		];
 		if ( [] === $events ) {
+			return $report;
+		}
+
+		if ( null !== $deadline && time() >= $deadline ) {
+			$report['failed'] = array_keys( $events );
+			$report['result'] = new DeliveryResult( DeliveryResult::RETRY, null, 'Worker time budget exhausted; kept in queue.' );
+
 			return $report;
 		}
 
@@ -452,7 +462,7 @@ class Client {
 
 		$half = intdiv( count( $events ), 2 );
 		foreach ( [ array_slice( $events, 0, $half, true ), array_slice( $events, $half, null, true ) ] as $part ) {
-			$sub = $this->deliver_with( $part, $send );
+			$sub = $this->deliver_with( $part, $send, $deadline );
 
 			$report['delivered'] = array_merge( $report['delivered'], $sub['delivered'] );
 			$report['failed']    = array_merge( $report['failed'], $sub['failed'] );
