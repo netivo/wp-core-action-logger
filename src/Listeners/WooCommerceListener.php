@@ -147,6 +147,13 @@ class WooCommerceListener extends AbstractListener {
 	private array $disabled_webhooks = [];
 
 	/**
+	 * Pre-save webhook status snapshots keyed by webhook ID.
+	 *
+	 * @var array<int, array{changed: bool, old: string}>
+	 */
+	private array $webhook_status_before = [];
+
+	/**
 	 * Active order stock adjustment scopes tracked from `woocommerce_can_reduce_order_stock`
 	 * / `woocommerce_can_restore_order_stock` until the matching finish action runs.
 	 * Keyed by order ID (or synthetic key when no order object is passed).
@@ -189,6 +196,7 @@ class WooCommerceListener extends AbstractListener {
 		$this->on( 'woocommerce_updated', 'wc_db_upgraded' );
 		$this->on( 'woocommerce_db_updated', 'wc_db_upgraded' );
 		$this->on( 'woocommerce_webhook_delivery', 'webhook_delivered', 10, 5 );
+		$this->on( 'woocommerce_before_webhook_object_save', 'webhook_before_save', 10, 1 );
 		$this->on( 'woocommerce_webhook_updated', 'webhook_updated' );
 	}
 
@@ -746,6 +754,36 @@ class WooCommerceListener extends AbstractListener {
 	}
 
 	/**
+	 * Captures whether a webhook's status is transitioning before WC_Data saves it.
+	 *
+	 * @param mixed $webhook Webhook object being saved.
+	 *
+	 * @return void
+	 */
+	public function webhook_before_save( mixed $webhook ): void {
+		try {
+			if ( ! is_object( $webhook ) ) {
+				return;
+			}
+			if ( ! method_exists( $webhook, 'get_id' ) || ! method_exists( $webhook, 'get_changes' ) || ! method_exists( $webhook, 'get_data' ) ) {
+				return;
+			}
+			$id = (int) $webhook->get_id();
+			if ( $id <= 0 ) {
+				return;
+			}
+			$changes = (array) $webhook->get_changes();
+			$data    = (array) $webhook->get_data();
+			$this->webhook_status_before[ $id ] = [
+				'changed' => array_key_exists( 'status', $changes ),
+				'old'     => (string) ( $data['status'] ?? '' ),
+			];
+		} catch ( \Throwable ) {
+			return;
+		}
+	}
+
+	/**
 	 * Logs when a WooCommerce webhook transitions to `disabled` (e.g. after repeated delivery failures).
 	 *
 	 * @param int $webhook_id Webhook ID.
@@ -753,7 +791,14 @@ class WooCommerceListener extends AbstractListener {
 	 * @return void
 	 */
 	public function webhook_updated( int $webhook_id ): void {
+		$snap = $this->webhook_status_before[ $webhook_id ] ?? null;
+		unset( $this->webhook_status_before[ $webhook_id ] );
+
 		if ( $webhook_id <= 0 || isset( $this->disabled_webhooks[ $webhook_id ] ) ) {
+			return;
+		}
+
+		if ( null !== $snap && ( ! $snap['changed'] || 'disabled' === $snap['old'] ) ) {
 			return;
 		}
 

@@ -5,6 +5,7 @@ declare( strict_types=1 );
 namespace Netivo\Module\ActionLogger\Tests\Listeners;
 
 use Brain\Monkey\Functions;
+use Mockery;
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Listeners\WooCommerceListener;
 use WC_Coupon;
@@ -266,6 +267,44 @@ final class WooCommerceListenerTest extends ListenerTestCase {
 		$disabled = $this->sink->events[2]->to_array();
 		self::assertSame( 'critical', $disabled['severity'] );
 		self::assertSame( 5, $disabled['metadata']['failure_count'] );
+	}
+
+	public function test_logs_webhook_disabled_only_on_status_transition_when_snapshot_present(): void {
+		Functions\when( 'wc_get_webhook' )->justReturn(
+			new class() {
+				public function get_name(): string {
+					return 'ERP Sync';
+				}
+				public function get_topic(): string {
+					return 'order.updated';
+				}
+				public function get_delivery_url(): string {
+					return 'https://erp.example.com/hooks/orders';
+				}
+				public function get_status(): string {
+					return 'disabled';
+				}
+				public function get_failure_count(): int {
+					return 5;
+				}
+			}
+		);
+
+		$unchanged = Mockery::mock();
+		$unchanged->shouldReceive( 'get_id' )->andReturn( 44 );
+		$unchanged->shouldReceive( 'get_changes' )->andReturn( [] );
+		$unchanged->shouldReceive( 'get_data' )->andReturn( [ 'status' => 'disabled' ] );
+		$this->fire( 'woocommerce_before_webhook_object_save', $unchanged );
+		$this->fire( 'woocommerce_webhook_updated', 44 );
+		self::assertSame( [], $this->sink->actions() );
+
+		$transition = Mockery::mock();
+		$transition->shouldReceive( 'get_id' )->andReturn( 44 );
+		$transition->shouldReceive( 'get_changes' )->andReturn( [ 'status' => 'disabled' ] );
+		$transition->shouldReceive( 'get_data' )->andReturn( [ 'status' => 'active' ] );
+		$this->fire( 'woocommerce_before_webhook_object_save', $transition );
+		$this->fire( 'woocommerce_webhook_updated', 44 );
+		self::assertSame( [ 'webhook_disabled' ], $this->sink->actions() );
 	}
 
 	public function test_logs_out_of_band_payment_gateway_option_changes_with_masked_secrets(): void {

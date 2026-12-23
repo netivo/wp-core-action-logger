@@ -219,4 +219,20 @@ final class SystemListenerTest extends ListenerTestCase {
 		self::assertSame( [ 'blogname', 'custom_css' ], $event['metadata']['setting_ids'] );
 		self::assertStringNotContainsString( 'Secret Draft Title', (string) json_encode( $event ) );
 	}
+
+	public function test_skips_failed_install_and_unchanged_version_updates(): void {
+		$failed                  = new \Plugin_Upgrader();
+		$failed->new_plugin_data = [ 'Name' => 'Broken', 'Version' => '1.0' ];
+		$failed->result          = new \WP_Error( 'download_failed', 'Download failed' );
+		$this->fire( 'upgrader_process_complete', $failed, [ 'type' => 'plugin', 'action' => 'install' ] );
+
+		$same                  = new \Plugin_Upgrader();
+		$same->new_plugin_data = [ 'Name' => 'Same', 'Version' => '2.0' ];
+		$same->result          = [ 'destination_name' => 'same' ];
+		$this->fire( 'upgrader_pre_install', true, [ 'plugin' => 'same/same.php' ] );
+		Functions\when( 'get_plugins' )->justReturn( [ 'same/same.php' => [ 'Name' => 'Same', 'Version' => '2.0' ] ] );
+		$this->fire( 'upgrader_process_complete', $same, [ 'type' => 'plugin', 'action' => 'update', 'plugins' => [ 'same/same.php' ] ] );
+
+		self::assertSame( [], $this->sink->events );
+	}
 }
