@@ -10,7 +10,10 @@ namespace Netivo\Module\ActionLogger\Performance;
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Payload\ErrorPayload;
 use Netivo\Module\ActionLogger\Payload\SqlNormalizer;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use Netivo\Module\ActionLogger\Transport\Client;
+use Netivo\Module\ActionLogger\Transport\DeliveryResult;
+use Netivo\Module\ActionLogger\Transport\PendingReportBuffer;
 use Netivo\Module\ActionLogger\Transport\RequestFinisher;
 use Netivo\Module\ActionLogger\Vitals\BotClassifier;
 use Netivo\Module\ActionLogger\Vitals\Collector as VitalsCollector;
@@ -131,20 +134,40 @@ class SlowRequestMonitor {
 			return null;
 		}
 
-		$recent = (int) get_transient( self::RATE_CAP_TRANSIENT );
-		if ( $recent >= self::RATE_CAP_PER_MINUTE ) {
+		if ( AtomicCounter::get( self::RATE_CAP_TRANSIENT, MINUTE_IN_SECONDS ) >= self::RATE_CAP_PER_MINUTE ) {
 			return null;
 		}
 		if ( ! RequestFinisher::finish() ) {
 			return null;
 		}
-
-		set_transient( self::RATE_CAP_TRANSIENT, $recent + 1, MINUTE_IN_SECONDS );
+		if ( AtomicCounter::increment( self::RATE_CAP_TRANSIENT, MINUTE_IN_SECONDS ) > self::RATE_CAP_PER_MINUTE ) {
+			return null;
+		}
 
 		$sample = $this->build_sample( $elapsed_ms );
-		$this->client->send_slow_requests( [ $sample ] );
+		$result = $this->client->send_slow_requests( [ $sample ] );
+		if ( ! $result->is_delivered() && DeliveryResult::REJECTED !== $result->status() ) {
+			( new PendingReportBuffer( 'nt_action_logger_pending_slow_requests', 50 ) )->push( $sample );
+		}
 
 		return $sample;
+	}
+
+	/**
+	 * Flushes buffered slow-request samples from cron. Never throws.
+	 *
+	 * @param Client $client API client.
+	 *
+	 * @return int Number of samples cleared.
+	 */
+	public static function flush_pending( Client $client ): int {
+		return ( new PendingReportBuffer( 'nt_action_logger_pending_slow_requests', 50 ) )->flush(
+			static function ( array $sample ) use ( $client ): bool {
+				$result = $client->send_slow_requests( [ $sample ] );
+
+				return $result->is_delivered() || DeliveryResult::REJECTED === $result->status();
+			}
+		);
 	}
 
 	/**

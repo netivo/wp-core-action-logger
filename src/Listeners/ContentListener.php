@@ -73,9 +73,14 @@ class ContentListener extends AbstractListener {
 	private const TERM_FIELDS = [ 'name', 'slug', 'parent', 'description' ];
 
 	/**
-	 * Term snapshots taken before an edit, keyed by term ID.
+	 * Maximum length stored for large free-text fields (`post_excerpt`, term `description`) in diffs.
+	 */
+	private const MAX_TEXT_CHANGE_LEN = 1000;
+
+	/**
+	 * Term snapshots taken before an edit, keyed by `taxonomy:term_id`.
 	 *
-	 * @var array<int, array<string, mixed>>
+	 * @var array<string, array<string, mixed>>
 	 */
 	private array $term_snapshots = [];
 
@@ -265,9 +270,12 @@ class ContentListener extends AbstractListener {
 	 * @return void
 	 */
 	public function term_before_edit( int $term_id, string $taxonomy ): void {
+		if ( ! $this->is_tracked_taxonomy( $taxonomy ) ) {
+			return;
+		}
 		$term = get_term( $term_id, $taxonomy );
 		if ( $term instanceof WP_Term ) {
-			$this->term_snapshots[ $term_id ] = $this->term_fields( $term );
+			$this->term_snapshots[ $taxonomy . ':' . $term_id ] = $this->term_fields( $term );
 		}
 	}
 
@@ -281,11 +289,16 @@ class ContentListener extends AbstractListener {
 	 * @return void
 	 */
 	public function term_edited( int $term_id, int $tt_id, string $taxonomy ): void {
-		$before = $this->term_snapshots[ $term_id ] ?? null;
-		unset( $this->term_snapshots[ $term_id ] );
+		$key    = $taxonomy . ':' . $term_id;
+		$before = $this->term_snapshots[ $key ] ?? null;
+		unset( $this->term_snapshots[ $key ] );
+
+		if ( ! $this->is_tracked_taxonomy( $taxonomy ) ) {
+			return;
+		}
 
 		$term = get_term( $term_id, $taxonomy );
-		if ( ! $term instanceof WP_Term || ! $this->is_tracked_taxonomy( $taxonomy ) ) {
+		if ( ! $term instanceof WP_Term ) {
 			return;
 		}
 
@@ -410,7 +423,8 @@ class ContentListener extends AbstractListener {
 	private function post_fields( WP_Post $post ): array {
 		$fields = [];
 		foreach ( self::POST_FIELDS as $field ) {
-			$fields[ $field ] = $post->$field ?? null;
+			$value            = $post->$field ?? null;
+			$fields[ $field ] = 'post_excerpt' === $field ? $this->cap_text( $value ) : $value;
 		}
 
 		return $fields;
@@ -445,7 +459,18 @@ class ContentListener extends AbstractListener {
 			'name'        => $term->name,
 			'slug'        => $term->slug,
 			'parent'      => $term->parent,
-			'description' => $term->description,
+			'description' => $this->cap_text( $term->description ),
 		];
+	}
+
+	/**
+	 * Truncates long string field values to `MAX_TEXT_CHANGE_LEN` characters.
+	 *
+	 * @param mixed $value Raw field value.
+	 *
+	 * @return mixed
+	 */
+	private function cap_text( mixed $value ): mixed {
+		return is_string( $value ) ? mb_substr( $value, 0, self::MAX_TEXT_CHANGE_LEN ) : $value;
 	}
 }

@@ -86,4 +86,25 @@ final class MailListenerTest extends ListenerTestCase {
 		self::assertSame( 500, mb_strlen( $event['metadata']['error_message'], 'UTF-8' ) );
 		self::assertNotFalse( json_encode( $event ) );
 	}
+
+	public function test_caps_mail_failures_per_fixed_window_and_masks_emails_in_subject_and_error(): void {
+		$error = new WP_Error(
+			'wp_mail_failed',
+			'Rejected recipient alice@example.com by relay',
+			[
+				'to'      => [ 'alice@example.com' ],
+				'subject' => 'Receipt for bob@example.org',
+			]
+		);
+
+		for ( $i = 0; $i < 12; $i++ ) {
+			$this->fire( 'wp_mail_failed', $error );
+		}
+
+		self::assertCount( 10, $this->sink->events );
+		self::assertSame( 'Receipt for [email]', $this->sink->events[0]->entity()['title'] );
+		self::assertSame( 'Rejected recipient [email] by relay', $this->sink->events[0]->metadata()['error_message'] );
+		self::assertArrayNotHasKey( 'rate_capped', $this->sink->events[8]->metadata() );
+		self::assertTrue( $this->sink->events[9]->metadata()['rate_capped'] );
+	}
 }

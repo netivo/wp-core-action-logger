@@ -10,6 +10,7 @@ namespace Netivo\Module\ActionLogger\Listeners;
 use DateTimeInterface;
 use Netivo\Module\ActionLogger\Payload\EventPayload;
 use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use Throwable;
 use WC_Coupon;
 use WC_Order;
@@ -146,6 +147,13 @@ class WooCommerceListener extends AbstractListener {
 	private array $disabled_webhooks = [];
 
 	/**
+	 * Pre-save webhook status snapshots keyed by webhook ID.
+	 *
+	 * @var array<int, array{changed: bool, old: string}>
+	 */
+	private array $webhook_status_before = [];
+
+	/**
 	 * Active order stock adjustment scopes tracked from `woocommerce_can_reduce_order_stock`
 	 * / `woocommerce_can_restore_order_stock` until the matching finish action runs.
 	 * Keyed by order ID (or synthetic key when no order object is passed).
@@ -188,6 +196,7 @@ class WooCommerceListener extends AbstractListener {
 		$this->on( 'woocommerce_updated', 'wc_db_upgraded' );
 		$this->on( 'woocommerce_db_updated', 'wc_db_upgraded' );
 		$this->on( 'woocommerce_webhook_delivery', 'webhook_delivered', 10, 5 );
+		$this->on( 'woocommerce_before_webhook_object_save', 'webhook_before_save', 10, 1 );
 		$this->on( 'woocommerce_webhook_updated', 'webhook_updated' );
 	}
 
@@ -605,8 +614,8 @@ class WooCommerceListener extends AbstractListener {
 			$new = is_array( $value ) ? $value : [];
 			foreach ( EventPayload::diff( $old, $new ) as $key => $change ) {
 				$this->settings_changes[ $option . '.' . $key ] = [
-					'old' => $this->clear_or_masked( $change['old'] ),
-					'new' => $this->clear_or_masked( $change['new'] ),
+					'old' => $this->clear_or_masked( $change['old'], $option . '.' . $key ),
+					'new' => $this->clear_or_masked( $change['new'], $option . '.' . $key ),
 				];
 			}
 
@@ -745,6 +754,36 @@ class WooCommerceListener extends AbstractListener {
 	}
 
 	/**
+	 * Captures whether a webhook's status is transitioning before WC_Data saves it.
+	 *
+	 * @param mixed $webhook Webhook object being saved.
+	 *
+	 * @return void
+	 */
+	public function webhook_before_save( mixed $webhook ): void {
+		try {
+			if ( ! is_object( $webhook ) ) {
+				return;
+			}
+			if ( ! method_exists( $webhook, 'get_id' ) || ! method_exists( $webhook, 'get_changes' ) || ! method_exists( $webhook, 'get_data' ) ) {
+				return;
+			}
+			$id = (int) $webhook->get_id();
+			if ( $id <= 0 ) {
+				return;
+			}
+			$changes = (array) $webhook->get_changes();
+			$data    = (array) $webhook->get_data();
+			$this->webhook_status_before[ $id ] = [
+				'changed' => array_key_exists( 'status', $changes ),
+				'old'     => (string) ( $data['status'] ?? '' ),
+			];
+		} catch ( \Throwable ) {
+			return;
+		}
+	}
+
+	/**
 	 * Logs when a WooCommerce webhook transitions to `disabled` (e.g. after repeated delivery failures).
 	 *
 	 * @param int $webhook_id Webhook ID.
@@ -752,7 +791,14 @@ class WooCommerceListener extends AbstractListener {
 	 * @return void
 	 */
 	public function webhook_updated( int $webhook_id ): void {
+		$snap = $this->webhook_status_before[ $webhook_id ] ?? null;
+		unset( $this->webhook_status_before[ $webhook_id ] );
+
 		if ( $webhook_id <= 0 || isset( $this->disabled_webhooks[ $webhook_id ] ) ) {
+			return;
+		}
+
+		if ( null !== $snap && ( ! $snap['changed'] || 'disabled' === $snap['old'] ) ) {
 			return;
 		}
 
@@ -814,8 +860,8 @@ class WooCommerceListener extends AbstractListener {
 		$masked = [];
 		foreach ( $diff as $key => $change ) {
 			$masked[ $option . '.' . $key ] = [
-				'old' => $this->clear_or_masked( $change['old'] ),
-				'new' => $this->clear_or_masked( $change['new'] ),
+				'old' => $this->clear_or_masked( $change['old'], $option . '.' . $key ),
+				'new' => $this->clear_or_masked( $change['new'], $option . '.' . $key ),
 			];
 		}
 
@@ -876,21 +922,7 @@ class WooCommerceListener extends AbstractListener {
 	 * @return bool
 	 */
 	private function consume_webhook_rate_cap(): bool {
-		if ( ! function_exists( 'get_transient' ) || ! function_exists( 'set_transient' ) ) {
-			return true;
-		}
-
-		try {
-			$recent = (int) get_transient( self::WEBHOOK_RATE_CAP_TRANSIENT );
-			if ( $recent >= self::WEBHOOK_RATE_CAP_LIMIT ) {
-				return false;
-			}
-			set_transient( self::WEBHOOK_RATE_CAP_TRANSIENT, $recent + 1, self::WEBHOOK_RATE_CAP_WINDOW_SECONDS );
-		} catch ( Throwable $e ) {
-			unset( $e );
-		}
-
-		return true;
+		return AtomicCounter::increment( self::WEBHOOK_RATE_CAP_TRANSIENT, self::WEBHOOK_RATE_CAP_WINDOW_SECONDS ) <= self::WEBHOOK_RATE_CAP_LIMIT;
 	}
 
 	/**
@@ -967,13 +999,17 @@ class WooCommerceListener extends AbstractListener {
 	}
 
 	/**
-	 * Shows yes/no/empty and numeric values, masks everything else.
+	 * Shows yes/no/empty and numeric values for non-sensitive keys, masks everything else.
 	 *
-	 * @param mixed $value Setting value.
+	 * @param mixed  $value Setting value.
+	 * @param string $key   Setting key (option name or flattened `option.key`).
 	 *
 	 * @return mixed
 	 */
-	private function clear_or_masked( mixed $value ): mixed {
+	private function clear_or_masked( mixed $value, string $key = '' ): mixed {
+		if ( '' !== $key && Redactor::is_sensitive_key( $key ) ) {
+			return Redactor::REDACTED;
+		}
 		if ( null === $value || is_bool( $value ) || is_int( $value ) || is_float( $value ) ) {
 			return $value;
 		}

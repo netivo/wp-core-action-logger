@@ -170,4 +170,27 @@ final class ContentListenerTest extends ListenerTestCase {
 
 		self::assertSame( [], $this->sink->events );
 	}
+
+	public function test_keys_term_snapshots_by_taxonomy_and_caps_description(): void {
+		$tag_before = new WP_Term( [ 'term_id' => 5, 'name' => 'Tag', 'slug' => 'tag', 'taxonomy' => 'post_tag', 'description' => 'Tag desc' ] );
+		$cat_after  = new WP_Term( [ 'term_id' => 5, 'name' => 'Cat', 'slug' => 'cat', 'taxonomy' => 'category', 'description' => str_repeat( 'x', 1200 ) ] );
+		Functions\expect( 'get_term' )->times( 2 )->andReturn( $tag_before, $cat_after );
+
+		$this->fire( 'edit_terms', 5, 'post_tag' );
+		$this->fire( 'edited_term', 5, 50, 'category' );
+
+		self::assertSame( [ 'term_updated' ], $this->sink->actions() );
+		self::assertNull( $this->sink->events[0]->changes() );
+
+		$long_old = new WP_Term( [ 'term_id' => 6, 'name' => 'A', 'slug' => 'a', 'taxonomy' => 'category', 'description' => str_repeat( 'a', 1100 ) ] );
+		$long_new = new WP_Term( [ 'term_id' => 6, 'name' => 'A', 'slug' => 'a', 'taxonomy' => 'category', 'description' => str_repeat( 'b', 1100 ) ] );
+		Functions\expect( 'get_term' )->times( 2 )->andReturn( $long_old, $long_new );
+
+		$this->fire( 'edit_terms', 6, 'category' );
+		$this->fire( 'edited_term', 6, 60, 'category' );
+
+		$changes = $this->sink->events[1]->changes();
+		self::assertSame( 1000, mb_strlen( (string) $changes['description']['old'] ) );
+		self::assertSame( 1000, mb_strlen( (string) $changes['description']['new'] ) );
+	}
 }

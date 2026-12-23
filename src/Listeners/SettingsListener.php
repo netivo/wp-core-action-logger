@@ -63,6 +63,7 @@ class SettingsListener extends AbstractListener {
 		'siteurl'            => 'critical',
 		'home'               => 'critical',
 		'admin_email'        => 'warning',
+		'new_admin_email'    => 'warning',
 		'users_can_register' => 'warning',
 		'default_role'       => 'warning',
 	];
@@ -82,6 +83,8 @@ class SettingsListener extends AbstractListener {
 	public function register(): void {
 		$this->on( 'activate_plugin', 'plugin_activating', 1, 0 );
 		$this->on( 'activated_plugin', 'plugin_activated', 999, 0 );
+		$this->on( 'shutdown', 'reset_activation_depth', 1, 0 );
+		$this->on( 'added_option', 'option_added', 10, 2 );
 		$this->on( 'updated_option', 'option_updated', 10, 3 );
 	}
 
@@ -104,6 +107,27 @@ class SettingsListener extends AbstractListener {
 	}
 
 	/**
+	 * Clears any leftover activation suppression depth if activation exited early.
+	 *
+	 * @return void
+	 */
+	public function reset_activation_depth(): void {
+		$this->activating_depth = 0;
+	}
+
+	/**
+	 * Newly created option value.
+	 *
+	 * @param string $option Option name.
+	 * @param mixed  $value  Initial value.
+	 *
+	 * @return void
+	 */
+	public function option_added( string $option, mixed $value ): void {
+		$this->handle_option_change( $option, null, $value );
+	}
+
+	/**
 	 * Option value changed.
 	 *
 	 * @param string $option    Option name.
@@ -113,9 +137,26 @@ class SettingsListener extends AbstractListener {
 	 * @return void
 	 */
 	public function option_updated( string $option, mixed $old_value, mixed $value ): void {
+		$this->handle_option_change( $option, $old_value, $value );
+	}
+
+	/**
+	 * Evaluates and logs a tracked option addition or update.
+	 *
+	 * @param string $option    Option name.
+	 * @param mixed  $old_value Previous value (`null` for `added_option`).
+	 * @param mixed  $value     New value.
+	 *
+	 * @return void
+	 */
+	private function handle_option_change( string $option, mixed $old_value, mixed $value ): void {
 		if ( 'theme_options' === $option ) {
 			$this->theme_options_updated( $old_value, $value );
 
+			return;
+		}
+
+		if ( $old_value === $value ) {
 			return;
 		}
 

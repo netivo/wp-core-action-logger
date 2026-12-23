@@ -437,6 +437,10 @@ class SystemListener extends AbstractListener {
 		$old = $this->versions_before[ $type . ':' . $item ] ?? '';
 		unset( $this->versions_before[ $type . ':' . $item ] );
 
+		if ( '' !== $old && $old === $new_version ) {
+			return;
+		}
+
 		$changes = [
 			'version' => [
 				'old' => '' === $old ? null : $old,
@@ -455,19 +459,26 @@ class SystemListener extends AbstractListener {
 	 * @return void
 	 */
 	private function installed( WP_Upgrader $upgrader, string $type ): void {
+		$source = $this->download_source ?? 'unknown';
+		$before = $this->installed_before[ $type ] ?? [];
+
+		$this->download_source = null;
+		unset( $this->installed_before[ $type ] );
+
+		if ( is_wp_error( $upgrader->result ) || ! is_array( $upgrader->result ) ) {
+			return;
+		}
+
 		$data = [];
 		if ( $upgrader instanceof Plugin_Upgrader ) {
 			$data = $upgrader->new_plugin_data;
 		} elseif ( $upgrader instanceof Theme_Upgrader ) {
 			$data = $upgrader->new_theme_data;
 		}
-		$slug        = is_array( $upgrader->result ) ? (string) $upgrader->result['destination_name'] : '';
+		$slug        = isset( $upgrader->result['destination_name'] ) && is_string( $upgrader->result['destination_name'] )
+			? $upgrader->result['destination_name']
+			: '';
 		$new_version = isset( $data['Version'] ) ? (string) $data['Version'] : '';
-		$source      = $this->download_source ?? 'unknown';
-		$before      = $this->installed_before[ $type ] ?? [];
-
-		$this->download_source = null;
-		unset( $this->installed_before[ $type ] );
 
 		$entity = [
 			'type'  => $type,
@@ -478,7 +489,10 @@ class SystemListener extends AbstractListener {
 		// A ZIP replacing an already-installed plugin/theme is an update, not a new install.
 		if ( '' !== $slug && array_key_exists( $slug, $before ) ) {
 			$old_version = $before[ $slug ];
-			$metadata    = 'unknown' !== $source ? [ 'source' => $source ] : [];
+			if ( '' !== $old_version && $old_version === $new_version ) {
+				return;
+			}
+			$metadata = 'unknown' !== $source ? [ 'source' => $source ] : [];
 			$this->log(
 				'system',
 				$type . '_updated',

@@ -9,6 +9,7 @@ namespace Netivo\Module\ActionLogger\Listeners;
 
 use Netivo\Module\ActionLogger\Payload\EventPayload;
 use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use WP_Error;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -41,14 +42,24 @@ class MailListener extends AbstractListener {
 	private const MAX_ERROR_LENGTH = 500;
 
 	/**
-	 * Sliding window duration (seconds) for severity auto-escalation.
+	 * Fixed window duration (seconds) for severity auto-escalation and rate capping.
 	 */
 	private const ESCALATION_WINDOW_SECONDS = 600;
 
 	/**
-	 * Failure count inside the sliding window that escalates severity to `critical`.
+	 * Failure count inside the fixed window that escalates severity to `critical`.
 	 */
 	private const ESCALATION_THRESHOLD = 3;
+
+	/**
+	 * Maximum `mail_send_failed` events emitted inside one fixed window.
+	 */
+	private const RATE_CAP_LIMIT = 10;
+
+	/**
+	 * Email address pattern replaced with `[email]` in subject and error message.
+	 */
+	private const EMAIL_PATTERN = '/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i';
 
 	/**
 	 * Registers outgoing mail failure hooks.
@@ -71,6 +82,11 @@ class MailListener extends AbstractListener {
 			return;
 		}
 
+		$window = $this->advance_window();
+		if ( null === $window ) {
+			return;
+		}
+
 		$data       = $error->get_error_data();
 		$error_data = is_array( $data ) ? $data : [];
 
@@ -78,11 +94,11 @@ class MailListener extends AbstractListener {
 			? sanitize_text_field( $error_data['subject'] )
 			: '';
 		$subject     = '' !== $raw_subject
-			? $this->truncate( Redactor::mask_credentials( $raw_subject ), self::MAX_SUBJECT_LENGTH )
+			? $this->truncate( $this->mask_emails( Redactor::mask_credentials( $raw_subject ) ), self::MAX_SUBJECT_LENGTH )
 			: '(no subject)';
 
 		$recipients = $this->extract_recipient_domains( $error_data['to'] ?? [] );
-		$message    = $this->truncate( Redactor::mask_credentials( sanitize_text_field( $error->get_error_message() ) ), self::MAX_ERROR_LENGTH );
+		$message    = $this->truncate( $this->mask_emails( Redactor::mask_credentials( sanitize_text_field( $error->get_error_message() ) ) ), self::MAX_ERROR_LENGTH );
 
 		$metadata = [
 			'error_code'        => (string) $error->get_error_code(),
@@ -92,11 +108,15 @@ class MailListener extends AbstractListener {
 			'context'           => $this->context(),
 		];
 
+		if ( $window['rate_capped'] ) {
+			$metadata['rate_capped'] = true;
+		}
+
 		if ( isset( $error_data['phpmailer_exception_code'] ) && ( is_int( $error_data['phpmailer_exception_code'] ) || is_string( $error_data['phpmailer_exception_code'] ) ) ) {
 			$metadata['phpmailer_exception_code'] = (string) $error_data['phpmailer_exception_code'];
 		}
 
-		$severity = $this->resolve_severity( $error );
+		$severity = $this->resolve_severity( $error, $window['count'] );
 
 		$this->log(
 			'system',
@@ -149,17 +169,45 @@ class MailListener extends AbstractListener {
 	}
 
 	/**
-	 * Determines event severity (`warning` by default; `critical` during bursts, filterable).
+	 * Advances the fixed 10-minute failure window without extending its expiry.
+	 * Returns `null` once the per-window cap has been exceeded.
 	 *
-	 * @param WP_Error $error Mail failure error.
+	 * @return array{count: int, rate_capped: bool}|null
+	 */
+	private function advance_window(): ?array {
+		$count = AtomicCounter::increment( self::FAILURE_WINDOW_TRANSIENT, self::ESCALATION_WINDOW_SECONDS );
+		if ( $count > self::RATE_CAP_LIMIT ) {
+			return null;
+		}
+
+		return [
+			'count'       => $count,
+			'rate_capped' => self::RATE_CAP_LIMIT === $count,
+		];
+	}
+
+	/**
+	 * Replaces email addresses inside free-form text with `[email]`.
+	 *
+	 * @param string $value Input string.
 	 *
 	 * @return string
 	 */
-	private function resolve_severity( WP_Error $error ): string {
-		$count = (int) get_transient( self::FAILURE_WINDOW_TRANSIENT );
-		++$count;
-		set_transient( self::FAILURE_WINDOW_TRANSIENT, $count, self::ESCALATION_WINDOW_SECONDS );
+	private function mask_emails( string $value ): string {
+		$masked = preg_replace( self::EMAIL_PATTERN, '[email]', $value );
 
+		return null === $masked ? Redactor::REDACTED : $masked;
+	}
+
+	/**
+	 * Determines event severity (`warning` by default; `critical` during bursts, filterable).
+	 *
+	 * @param WP_Error $error Mail failure error.
+	 * @param int      $count Failure count inside the current fixed window.
+	 *
+	 * @return string
+	 */
+	private function resolve_severity( WP_Error $error, int $count ): string {
 		$severity = $count >= self::ESCALATION_THRESHOLD ? 'critical' : 'warning';
 		$filtered = apply_filters( 'netivo_action_logger_mail_failed_severity', $severity, $error );
 

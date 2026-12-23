@@ -97,4 +97,17 @@ final class SettingsListenerTest extends ListenerTestCase {
 		self::assertSame( 'siteurl', $this->sink->events[0]->entity()['title'] );
 		self::assertSame( 'blogdescription', $this->sink->events[1]->entity()['title'] );
 	}
+
+	public function test_logs_added_option_skips_noop_and_protects_new_admin_email(): void {
+		$this->fire( 'activate_plugin' );
+		$this->fire( 'added_option', 'new_admin_email', 'pending@example.com' );
+		$this->fire( 'updated_option', 'blogname', 'Same', 'Same' );
+		$this->fire( 'shutdown' );
+		$this->fire( 'updated_option', 'blogdescription', 'old', 'new' );
+
+		self::assertCount( 2, $this->sink->events );
+		self::assertSame( 'new_admin_email', $this->sink->events[0]->entity()['title'] );
+		self::assertSame( [ 'new_admin_email' => [ 'old' => null, 'new' => 'pending@example.com' ] ], $this->sink->events[0]->changes() );
+		self::assertSame( 'blogdescription', $this->sink->events[1]->entity()['title'] );
+	}
 }

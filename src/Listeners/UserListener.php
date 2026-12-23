@@ -52,7 +52,9 @@ class UserListener extends AbstractListener {
 		$this->on( 'profile_update', 'profile_updated', 10, 2 );
 		$this->on( 'set_user_role', 'role_changed', 10, 3 );
 		$this->on( 'add_user_role', 'role_added', 10, 2 );
+		$this->on( 'remove_user_role', 'role_removed', 10, 2 );
 		$this->on( 'grant_super_admin', 'super_admin_granted', 10, 1 );
+		$this->on( 'revoke_super_admin', 'super_admin_revoked', 10, 1 );
 		$this->on( 'delete_user', 'user_deleted', 10, 3 );
 		$this->on( 'added_user_meta', 'user_meta_added', 10, 4 );
 		$this->on( 'updated_user_meta', 'user_meta_updated', 10, 4 );
@@ -197,6 +199,41 @@ class UserListener extends AbstractListener {
 	}
 
 	/**
+	 * Additional role removed from a user (multi-role plugins).
+	 *
+	 * @param int    $user_id User ID.
+	 * @param string $role    Removed role slug.
+	 *
+	 * @return void
+	 */
+	public function role_removed( int $user_id, string $role ): void {
+		$user     = get_userdata( $user_id );
+		$expected = $user instanceof WP_User
+			? array_values( array_filter( $user->roles, static fn ( string $r ): bool => $r !== $role ) )
+			: null;
+		$this->mark_role_budget( $user_id, $expected );
+		if ( '' === $role ) {
+			return;
+		}
+
+		$entity = $user instanceof WP_User ? $this->user_entity( $user ) : [
+			'type' => 'user',
+			'id'   => $user_id,
+		];
+
+		$metadata = $user instanceof WP_User ? [ 'roles' => array_values( $user->roles ) ] : [];
+		$severity = in_array( $role, self::PRIVILEGED_ROLES, true ) ? 'critical' : 'warning';
+		$changes  = [
+			'removed_role' => [
+				'old' => $role,
+				'new' => null,
+			],
+		];
+
+		$this->log( 'user', 'user_role_changed', $entity, $changes, $metadata, $severity );
+	}
+
+	/**
 	 * Multisite network super-admin granted to a user.
 	 *
 	 * @param int $user_id User ID.
@@ -211,6 +248,23 @@ class UserListener extends AbstractListener {
 		];
 
 		$this->log( 'user', 'user_super_admin_granted', $entity, null, [], 'critical' );
+	}
+
+	/**
+	 * Multisite network super-admin revoked from a user.
+	 *
+	 * @param int $user_id User ID.
+	 *
+	 * @return void
+	 */
+	public function super_admin_revoked( int $user_id ): void {
+		$user   = get_userdata( $user_id );
+		$entity = $user instanceof WP_User ? $this->user_entity( $user ) : [
+			'type' => 'user',
+			'id'   => $user_id,
+		];
+
+		$this->log( 'user', 'user_super_admin_revoked', $entity, null, [], 'critical' );
 	}
 
 	/**

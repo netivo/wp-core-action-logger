@@ -138,8 +138,17 @@ class Dispatcher implements EventSink {
 				return;
 			}
 
-			foreach ( array_chunk( $events, self::BATCH_SIZE ) as $chunk ) {
-				$this->deliver( $chunk );
+			$chunks = array_chunk( $events, self::BATCH_SIZE );
+			foreach ( $chunks as $index => $chunk ) {
+				$failure = $this->deliver( $chunk );
+				if ( null !== $failure ) {
+					$remaining = array_merge( ...array_slice( $chunks, $index + 1 ) );
+					if ( [] !== $remaining ) {
+						$spend_attempt = DeliveryResult::UNAUTHORIZED !== $failure->status();
+						$this->queue->push( $remaining, $failure->error(), $failure->retry_after(), $spend_attempt );
+					}
+					break;
+				}
 			}
 		} catch ( Throwable $e ) {
 			// The host site must never break because of audit logging.
@@ -148,13 +157,14 @@ class Dispatcher implements EventSink {
 	}
 
 	/**
-	 * Sends one batch and routes events by outcome.
+	 * Sends one batch and routes events by outcome. Returns the failure result
+	 * when remaining chunks should be queued instead of sent.
 	 *
 	 * @param array<int, array<string, mixed>> $events Serialized events.
 	 *
-	 * @return void
+	 * @return DeliveryResult|null
 	 */
-	private function deliver( array $events ): void {
+	private function deliver( array $events ): ?DeliveryResult {
 		$report = $this->client->deliver( $events );
 
 		if ( [] !== $report['delivered'] ) {
@@ -162,13 +172,20 @@ class Dispatcher implements EventSink {
 		}
 
 		if ( [] !== $report['failed'] ) {
-			$failed = array_intersect_key( $events, array_flip( $report['failed'] ) );
-			$this->queue->push( array_values( $failed ), $report['result']->error(), $report['result']->retry_after() );
+			$failed        = array_intersect_key( $events, array_flip( $report['failed'] ) );
+			$spend_attempt = DeliveryResult::UNAUTHORIZED !== $report['result']->status();
+			$this->queue->push( array_values( $failed ), $report['result']->error(), $report['result']->retry_after(), $spend_attempt );
 			$this->status->record_failure( $report['result'] );
 		}
 
 		if ( [] !== $report['rejected'] ) {
 			$this->status->record_dropped( count( $report['rejected'] ), $report['result']->error() );
 		}
+
+		if ( [] !== $report['failed'] && in_array( $report['result']->status(), [ DeliveryResult::UNAUTHORIZED, DeliveryResult::RETRY ], true ) ) {
+			return $report['result'];
+		}
+
+		return null;
 	}
 }

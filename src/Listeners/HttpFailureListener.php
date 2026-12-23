@@ -8,6 +8,7 @@
 namespace Netivo\Module\ActionLogger\Listeners;
 
 use Netivo\Module\ActionLogger\Payload\Redactor;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use WP_Error;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -138,14 +139,12 @@ class HttpFailureListener extends AbstractListener {
 			return;
 		}
 
-		$recent = (int) get_transient( self::RATE_CAP_TRANSIENT );
-		if ( $recent >= self::RATE_CAP_LIMIT ) {
+		$next_count = AtomicCounter::increment( self::RATE_CAP_TRANSIENT, self::RATE_CAP_WINDOW_SECONDS );
+		if ( $next_count > self::RATE_CAP_LIMIT ) {
 			return;
 		}
 
-		$next_count = $recent + 1;
 		$this->seen_in_request[ $dedup ] = true;
-		set_transient( self::RATE_CAP_TRANSIENT, $next_count, self::RATE_CAP_WINDOW_SECONDS );
 
 		$method = isset( $parsed_args['method'] ) && is_string( $parsed_args['method'] )
 			? strtoupper( $parsed_args['method'] )
