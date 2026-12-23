@@ -101,14 +101,19 @@ final class Redactor {
 	}
 
 	/**
-	 * Whether an array key names a sensitive value.
+	 * Whether an array key (or its final dot-separated segment) names a sensitive value.
 	 *
 	 * @param string $key Array key.
 	 *
 	 * @return bool
 	 */
 	public static function is_sensitive_key( string $key ): bool {
-		return 1 === preg_match( self::SENSITIVE_KEY, $key );
+		if ( 1 === preg_match( self::SENSITIVE_KEY, $key ) ) {
+			return true;
+		}
+		$dot = strrpos( $key, '.' );
+
+		return false !== $dot && 1 === preg_match( self::SENSITIVE_KEY, substr( $key, $dot + 1 ) );
 	}
 
 	/**

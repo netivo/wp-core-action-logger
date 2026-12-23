@@ -90,10 +90,10 @@ final class RedactorTest extends TestCase {
 	}
 
 	public function test_detects_sensitive_key_names(): void {
-		foreach ( [ 'password', 'pwd', 'user_pass', 'user_activation_key', 'smtp_pass', 'db_pass', 'access_key', 'wp_salt', 'logged_in_key', 'secure_auth_salt', 'signing_key', 'auth_key', 'nonce', 'card_number', 'cvv', 'iban', 'ssn', 'pesel', 'nip', 'pin', 'otp', 'totp', 'recovery_codes', 'Authorization' ] as $key ) {
+		foreach ( [ 'password', 'pwd', 'user_pass', 'user_activation_key', 'smtp_pass', 'db_pass', 'access_key', 'wp_salt', 'logged_in_key', 'secure_auth_salt', 'signing_key', 'auth_key', 'nonce', 'card_number', 'cvv', 'iban', 'ssn', 'pesel', 'nip', 'pin', 'otp', 'totp', 'recovery_codes', 'Authorization', 'woocommerce_stripe_settings.pin', 'woocommerce_stripe_settings.pwd', 'woocommerce_stripe_settings.otp' ] as $key ) {
 			self::assertTrue( Redactor::is_sensitive_key( $key ), $key );
 		}
-		foreach ( [ 'post_title', 'passenger', 'compass', 'email' ] as $key ) {
+		foreach ( [ 'post_title', 'passenger', 'compass', 'email', 'woocommerce_stripe_settings.enabled' ] as $key ) {
 			self::assertFalse( Redactor::is_sensitive_key( $key ), $key );
 		}
 	}

@@ -605,8 +605,8 @@ class WooCommerceListener extends AbstractListener {
 			$new = is_array( $value ) ? $value : [];
 			foreach ( EventPayload::diff( $old, $new ) as $key => $change ) {
 				$this->settings_changes[ $option . '.' . $key ] = [
-					'old' => $this->clear_or_masked( $change['old'] ),
-					'new' => $this->clear_or_masked( $change['new'] ),
+					'old' => $this->clear_or_masked( $change['old'], $option . '.' . $key ),
+					'new' => $this->clear_or_masked( $change['new'], $option . '.' . $key ),
 				];
 			}
 
@@ -814,8 +814,8 @@ class WooCommerceListener extends AbstractListener {
 		$masked = [];
 		foreach ( $diff as $key => $change ) {
 			$masked[ $option . '.' . $key ] = [
-				'old' => $this->clear_or_masked( $change['old'] ),
-				'new' => $this->clear_or_masked( $change['new'] ),
+				'old' => $this->clear_or_masked( $change['old'], $option . '.' . $key ),
+				'new' => $this->clear_or_masked( $change['new'], $option . '.' . $key ),
 			];
 		}
 
@@ -967,13 +967,17 @@ class WooCommerceListener extends AbstractListener {
 	}
 
 	/**
-	 * Shows yes/no/empty and numeric values, masks everything else.
+	 * Shows yes/no/empty and numeric values for non-sensitive keys, masks everything else.
 	 *
-	 * @param mixed $value Setting value.
+	 * @param mixed  $value Setting value.
+	 * @param string $key   Setting key (option name or flattened `option.key`).
 	 *
 	 * @return mixed
 	 */
-	private function clear_or_masked( mixed $value ): mixed {
+	private function clear_or_masked( mixed $value, string $key = '' ): mixed {
+		if ( '' !== $key && Redactor::is_sensitive_key( $key ) ) {
+			return Redactor::REDACTED;
+		}
 		if ( null === $value || is_bool( $value ) || is_int( $value ) || is_float( $value ) ) {
 			return $value;
 		}
