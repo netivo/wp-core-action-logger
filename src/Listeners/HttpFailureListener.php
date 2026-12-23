@@ -41,6 +41,11 @@ class HttpFailureListener extends AbstractListener {
 	private const RATE_CAP_WINDOW_SECONDS = 300;
 
 	/**
+	 * Failure count inside the sliding window that escalates 5xx/WP_Error events to `critical`.
+	 */
+	private const ESCALATION_THRESHOLD = 5;
+
+	/**
 	 * Maximum entity title length.
 	 */
 	private const MAX_TITLE_LENGTH = 250;
@@ -138,8 +143,9 @@ class HttpFailureListener extends AbstractListener {
 			return;
 		}
 
+		$next_count = $recent + 1;
 		$this->seen_in_request[ $dedup ] = true;
-		set_transient( self::RATE_CAP_TRANSIENT, $recent + 1, self::RATE_CAP_WINDOW_SECONDS );
+		set_transient( self::RATE_CAP_TRANSIENT, $next_count, self::RATE_CAP_WINDOW_SECONDS );
 
 		$method = isset( $parsed_args['method'] ) && is_string( $parsed_args['method'] )
 			? strtoupper( $parsed_args['method'] )
@@ -171,6 +177,8 @@ class HttpFailureListener extends AbstractListener {
 			$metadata['duration_ms'] = (int) round( ( microtime( true ) - $started_at ) * 1000 );
 		}
 
+		$severity = ( $is_error || $status_code >= 500 ) && $next_count >= self::ESCALATION_THRESHOLD ? 'critical' : 'warning';
+
 		$this->log(
 			'system',
 			'http_request_failed',
@@ -180,7 +188,7 @@ class HttpFailureListener extends AbstractListener {
 			],
 			null,
 			$metadata,
-			'warning'
+			$severity
 		);
 	}
 

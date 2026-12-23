@@ -75,9 +75,13 @@ final class LogParserTest extends TestCase {
 	public function test_maps_deprecated_and_strict_standards(): void {
 		$deprecated = $this->parser->parse( '[02-Nov-2026 09:00:00 UTC] PHP Deprecated:  Something old in /x.php on line 1' . "\n" );
 		$strict     = $this->parser->parse( '[02-Nov-2026 09:00:00 UTC] PHP Strict Standards:  Something in /x.php on line 1' . "\n" );
+		$user_err   = $this->parser->parse( '[02-Nov-2026 09:00:00 UTC] PHP User error:  Triggered fatal in /x.php on line 2' . "\n" );
+		$compile    = $this->parser->parse( '[02-Nov-2026 09:00:00 UTC] PHP Compile error:  Compile failure in /x.php on line 3' . "\n" );
 
 		self::assertSame( 'deprecated', $deprecated[0]['level'] );
 		self::assertSame( 'notice', $strict[0]['level'] );
+		self::assertSame( 'fatal', $user_err[0]['level'] );
+		self::assertSame( 'parse', $compile[0]['level'] );
 	}
 
 	public function test_assembles_multiple_entries_from_one_chunk(): void {

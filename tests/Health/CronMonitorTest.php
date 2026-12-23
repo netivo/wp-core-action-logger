@@ -193,6 +193,6 @@ final class CronMonitorTest extends TestCase {
 		self::assertFalse( $unhealthy['object_cache_healthy'] );
 		self::assertCount( 1, $dispatched );
 		self::assertSame( 'object_cache', $dispatched[0]['source'] );
-		self::assertSame( 'warning', $dispatched[0]['level'] );
+		self::assertSame( 'error', $dispatched[0]['level'] );
 	}
 }

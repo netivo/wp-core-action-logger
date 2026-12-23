@@ -284,7 +284,7 @@ class CronMonitor {
 	}
 
 	/**
-	 * Sends a throttled warning to the error sink when an external object cache drop-in fails checks.
+	 * Sends a throttled error to the error sink when an external object cache drop-in fails checks.
 	 *
 	 * @param array{dropin: bool, healthy: bool|null, backend: string|null, error: string|null} $oc Object cache status.
 	 *
@@ -310,7 +310,7 @@ class CronMonitor {
 			$this->error_sink->dispatch(
 				ErrorPayload::create(
 					'object_cache',
-					'warning',
+					'error',
 					$oc['error'] ?? 'External object cache appears unhealthy.',
 					null,
 					null,

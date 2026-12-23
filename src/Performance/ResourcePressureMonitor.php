@@ -44,12 +44,17 @@ final class ResourcePressureMonitor {
 	/**
 	 * Peak memory percentage threshold that escalates severity from warning to error.
 	 */
-	public const MEMORY_ERROR_PERCENT = 92;
+	public const MEMORY_ERROR_PERCENT = 95;
 
 	/**
 	 * Percentage of `max_input_vars` at which form-field truncation risk is logged.
 	 */
 	public const INPUT_VARS_WARN_PERCENT = 95;
+
+	/**
+	 * Percentage of `max_input_vars` at which active truncation escalates severity to error.
+	 */
+	public const INPUT_VARS_ERROR_PERCENT = 100;
 
 	/**
 	 * Whether register() has already run.
@@ -270,10 +275,12 @@ final class ResourcePressureMonitor {
 		$metadata['input_vars_count'] = $count;
 		$metadata['max_input_vars']   = $limit_vars;
 
+		$level = $pct >= self::INPUT_VARS_ERROR_PERCENT ? 'error' : 'warning';
+
 		$this->sink->dispatch(
 			ErrorPayload::create(
 				'resource_pressure',
-				'warning',
+				$level,
 				sprintf( 'POST input variables (%d) reached %.0f%% of max_input_vars (%d); form fields may be truncated', $count, $pct, $limit_vars ),
 				null,
 				null,

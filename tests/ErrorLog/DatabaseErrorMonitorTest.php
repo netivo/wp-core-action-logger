@@ -60,9 +60,42 @@ final class DatabaseErrorMonitorTest extends TestCase {
 		self::assertStringNotContainsString( 'alice@example.com', (string) $captured[0]['metadata']['query_normalized'] );
 		self::assertStringNotContainsString( '42', (string) $captured[0]['metadata']['query_normalized'] );
 
-		self::assertSame( 'critical', $captured[1]['level'] );
+		self::assertSame( 'error', $captured[1]['level'] );
 		self::assertStringContainsString( 'IN (?)', (string) $captured[1]['metadata']['query_normalized'] );
 		self::assertStringNotContainsString( 'secret-pass', (string) $captured[1]['metadata']['query_normalized'] );
+	}
+
+	public function test_classifies_critical_storage_and_connectivity_errors_and_duplicate_entry_warnings(): void {
+		$captured = [];
+		$sink     = Mockery::mock( ErrorSink::class );
+		$sink->shouldReceive( 'dispatch' )->times( 5 )->with(
+			Mockery::on(
+				static function ( ErrorPayload $payload ) use ( &$captured ): bool {
+					$captured[] = $payload->to_array();
+
+					return true;
+				}
+			)
+		);
+
+		Functions\when( 'get_transient' )->justReturn( false );
+		Functions\when( 'set_transient' )->justReturn( true );
+
+		$wpdb             = new wpdb();
+		$wpdb->last_error = '';
+		$GLOBALS['wpdb']  = $wpdb;
+
+		$GLOBALS['EZSQL_ERROR'] = [
+			[ 'query' => 'SELECT 1', 'error_str' => 'Lock wait timeout exceeded; try restarting transaction' ],
+			[ 'query' => 'INSERT INTO t VALUES (1)', 'error_str' => 'Disk full (/tmp/#sql); waiting for someone to free some space' ],
+			[ 'query' => 'SELECT 2', 'error_str' => "Access denied for user 'wp'@'localhost'" ],
+			[ 'query' => 'SELECT 3', 'error_str' => 'MySQL server has gone away' ],
+			[ 'query' => 'INSERT INTO wp_options VALUES (1)', 'error_str' => "Duplicate entry 'foo' for key 'option_name'" ],
+		];
+
+		( new DatabaseErrorMonitor( $sink ) )->inspect();
+
+		self::assertSame( [ 'critical', 'critical', 'critical', 'critical', 'warning' ], array_column( $captured, 'level' ) );
 	}
 
 	public function test_skips_when_rate_cap_reached_or_no_errors_present(): void {

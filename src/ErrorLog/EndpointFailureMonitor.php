@@ -148,7 +148,7 @@ final class EndpointFailureMonitor {
 			$this->sink->dispatch(
 				ErrorPayload::create(
 					'rest_api_error',
-					$status >= 500 ? 'error' : 'warning',
+					$status >= 500 ? 'error' : ( 429 === $status ? 'warning' : 'notice' ),
 					$message,
 					null,
 					null,
@@ -238,11 +238,17 @@ final class EndpointFailureMonitor {
 		unset( $title );
 
 		$is_wp_error = $message instanceof WP_Error;
-		$status      = is_array( $args ) && isset( $args['response'] ) && is_numeric( $args['response'] )
-			? (int) $args['response']
-			: ( $is_wp_error ? 500 : 200 );
+		$status      = 200;
+		if ( is_array( $args ) && isset( $args['response'] ) && is_numeric( $args['response'] ) ) {
+			$status = (int) $args['response'];
+		} elseif ( $is_wp_error ) {
+			$data   = $message->get_error_data();
+			$status = is_array( $data ) && isset( $data['status'] ) && is_numeric( $data['status'] )
+				? (int) $data['status']
+				: 500;
+		}
 
-		if ( ! $is_wp_error && $status < 500 && 403 !== $status ) {
+		if ( $status < 500 && ! in_array( $status, self::TRACKED_4XX_STATUSES, true ) ) {
 			return;
 		}
 
@@ -278,7 +284,7 @@ final class EndpointFailureMonitor {
 		$this->sink->dispatch(
 			ErrorPayload::create(
 				'ajax_error',
-				$status >= 500 ? 'error' : 'warning',
+				$status >= 500 ? 'error' : ( 429 === $status ? 'warning' : 'notice' ),
 				$summary,
 				null,
 				null,

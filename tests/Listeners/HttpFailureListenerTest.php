@@ -84,4 +84,15 @@ final class HttpFailureListenerTest extends ListenerTestCase {
 		$this->fire( 'http_api_debug', [ 'response' => [ 'code' => 504 ] ], 'response', 'WP_Http_Curl', [], 'https://vendor.example/other' );
 		self::assertCount( 1, $this->sink->events );
 	}
+
+	public function test_escalates_5xx_burst_to_critical_while_keeping_429_as_warning(): void {
+		$this->transients[ HttpFailureListener::RATE_CAP_TRANSIENT ] = 4;
+
+		$this->fire( 'http_api_debug', [ 'response' => [ 'code' => 429 ] ], 'response', 'WP_Http_Curl', [], 'https://vendor.example/rl' );
+		$this->fire( 'http_api_debug', [ 'response' => [ 'code' => 502 ] ], 'response', 'WP_Http_Curl', [], 'https://vendor.example/down' );
+
+		self::assertCount( 2, $this->sink->events );
+		self::assertSame( 'warning', $this->sink->events[0]->to_array()['severity'] );
+		self::assertSame( 'critical', $this->sink->events[1]->to_array()['severity'] );
+	}
 }

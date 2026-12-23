@@ -38,7 +38,7 @@ class LogParser {
 		'core error'            => 'fatal',
 		'catchable fatal error' => 'error',
 		'recoverable error'     => 'error',
-		'user error'            => 'error',
+		'user error'            => 'fatal',
 		'warning'               => 'warning',
 		'core warning'          => 'warning',
 		'compile warning'       => 'warning',

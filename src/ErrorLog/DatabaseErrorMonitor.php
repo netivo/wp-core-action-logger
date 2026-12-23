@@ -182,15 +182,20 @@ final class DatabaseErrorMonitor {
 	}
 
 	/**
-	 * Maps severe connectivity/deadlock database failures to `critical`, others to `error`.
+	 * Maps severe connectivity/storage/corruption database failures to `critical`,
+	 * duplicate-key races to `warning`, and all others (including single deadlocks) to `error`.
 	 *
 	 * @param string $message Database error message.
 	 *
 	 * @return string
 	 */
 	private static function classify_level( string $message ): string {
-		if ( 1 === preg_match( '/MySQL server has gone away|Lost connection|Deadlock found|server has gone away|Too many connections/i', $message ) ) {
+		if ( 1 === preg_match( "/MySQL server has gone away|Lost connection|server has gone away|Too many connections|Can't connect to MySQL server|Access denied for user|Disk full|Got error 28|errno:\s*28|is full|is marked as crashed|Lock wait timeout exceeded|Out of memory/i", $message ) ) {
 			return 'critical';
+		}
+
+		if ( 1 === preg_match( '/Duplicate entry/i', $message ) ) {
+			return 'warning';
 		}
 
 		return 'error';

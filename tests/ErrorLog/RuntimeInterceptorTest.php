@@ -78,6 +78,28 @@ final class RuntimeInterceptorTest extends TestCase {
 		self::assertSame( 'parse', $captured->level() );
 	}
 
+	public function test_handle_fatal_maps_compile_error_to_parse_and_user_error_to_fatal(): void {
+		$captured = [];
+		$sink     = Mockery::mock( ErrorSink::class );
+		$sink->shouldReceive( 'dispatch' )->twice()->with(
+			Mockery::on(
+				static function ( ErrorPayload $payload ) use ( &$captured ): bool {
+					$captured[] = $payload->level();
+
+					return true;
+				}
+			)
+		);
+
+		Functions\when( 'error_get_last' )->justReturn( [ 'type' => E_COMPILE_ERROR, 'message' => 'compile error', 'file' => '/x.php', 'line' => 2 ] );
+		( new RuntimeInterceptor( $sink ) )->handle_fatal();
+
+		Functions\when( 'error_get_last' )->justReturn( [ 'type' => E_USER_ERROR, 'message' => 'user error', 'file' => '/x.php', 'line' => 3 ] );
+		( new RuntimeInterceptor( $sink ) )->handle_fatal();
+
+		self::assertSame( [ 'parse', 'fatal' ], $captured );
+	}
+
 	public function test_handle_fatal_ignores_a_non_fatal_last_error(): void {
 		$sink = Mockery::mock( ErrorSink::class );
 		$sink->shouldNotReceive( 'dispatch' );

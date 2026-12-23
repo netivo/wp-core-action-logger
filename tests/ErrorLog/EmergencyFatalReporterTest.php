@@ -126,6 +126,18 @@ final class EmergencyFatalReporterTest extends TestCase {
 		$reporter->handle_early_shutdown();
 		self::assertCount( 1, $sent );
 		self::assertSame( 'parse', $sent[0]['errors'][0]['level'] );
+
+		$compile_reporter = new EmergencyFatalReporter( $this->active_config(), $sender, $this->lock_dir, static fn (): int => 1_700_000_100 );
+		Functions\when( 'error_get_last' )->justReturn( [ 'type' => E_COMPILE_ERROR, 'message' => 'compile error', 'file' => '/wp-content/themes/bad/functions.php', 'line' => 8 ] );
+		$compile_reporter->handle_early_shutdown();
+		self::assertCount( 2, $sent );
+		self::assertSame( 'parse', $sent[1]['errors'][0]['level'] );
+
+		$user_reporter = new EmergencyFatalReporter( $this->active_config(), $sender, $this->lock_dir, static fn (): int => 1_700_000_200 );
+		Functions\when( 'error_get_last' )->justReturn( [ 'type' => E_USER_ERROR, 'message' => 'user fatal', 'file' => '/wp-content/themes/bad/functions.php', 'line' => 9 ] );
+		$user_reporter->handle_early_shutdown();
+		self::assertCount( 3, $sent );
+		self::assertSame( 'fatal', $sent[2]['errors'][0]['level'] );
 	}
 
 	public function test_rate_limit_allows_one_emergency_request_per_cooldown_across_requests(): void {
