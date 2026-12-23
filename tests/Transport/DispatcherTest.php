@@ -98,7 +98,7 @@ final class DispatcherTest extends TestCase {
 		$this->client->expects( 'deliver' )->andReturn( self::report( [], [ 0, 1 ], [], $failure ) );
 		$this->queue->expects( 'push' )
 			->once()
-			->with( Mockery::on( static fn ( array $events ): bool => [ 'a', 'b' ] === array_column( $events, 'action' ) ), 'cURL error 7: Failed to connect', null );
+			->with( Mockery::on( static fn ( array $events ): bool => [ 'a', 'b' ] === array_column( $events, 'action' ) ), 'cURL error 7: Failed to connect', null, true );
 		$this->status->expects( 'record_failure' )->once()->with( $failure );
 
 		$dispatcher->flush();

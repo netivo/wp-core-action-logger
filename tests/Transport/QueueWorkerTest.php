@@ -177,13 +177,19 @@ final class QueueWorkerTest extends TestCase {
 	}
 
 	public function test_takes_over_a_stale_lock_from_a_crashed_run(): void {
-		$attempts = 0;
+		$attempts                           = 0;
+		$this->options[ QueueWorker::LOCK ] = (string) ( time() - 3600 );
 		Functions\when( 'add_option' )->alias(
-			static function () use ( &$attempts ): bool {
-				return 2 === ++$attempts;
+			function ( string $name, mixed $value ) use ( &$attempts ): bool {
+				if ( 2 === ++$attempts ) {
+					$this->options[ $name ] = $value;
+
+					return true;
+				}
+
+				return false;
 			}
 		);
-		Functions\when( 'get_option' )->justReturn( time() - 3600 );
 		$this->queue->expects( 'due' )->once()->andReturn( [] );
 
 		$this->worker->drain();
@@ -194,8 +200,9 @@ final class QueueWorkerTest extends TestCase {
 	public function test_the_lock_is_a_non_autoloaded_option_taken_atomically(): void {
 		$args = null;
 		Functions\when( 'add_option' )->alias(
-			static function ( ...$params ) use ( &$args ): bool {
-				$args = $params;
+			function ( ...$params ) use ( &$args ): bool {
+				$args                        = $params;
+				$this->options[ $params[0] ] = $params[1];
 
 				return true;
 			}

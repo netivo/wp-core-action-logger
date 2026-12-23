@@ -59,12 +59,6 @@ class AuthListener extends AbstractListener {
 	public const MAX_OPTION_BUCKETS = 256;
 
 	/**
-	 * How long the aggregation counters are kept (seconds); longer than the window
-	 * so the suppressed count survives until the next event reports it.
-	 */
-	private const THROTTLE_TTL = 3600;
-
-	/**
 	 * Hooks the listener into WordPress.
 	 *
 	 * @return void

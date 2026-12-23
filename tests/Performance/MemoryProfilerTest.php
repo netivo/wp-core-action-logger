@@ -9,6 +9,7 @@ use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Performance\MemoryProfiler;
 use Netivo\Module\ActionLogger\Performance\MemoryProfilerRemoteConfig;
 use Netivo\Module\ActionLogger\Tests\TestCase;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\DeliveryResult;
 
@@ -204,7 +205,7 @@ final class MemoryProfilerTest extends TestCase {
 		self::assertSame( 'debug_window', $sent['trigger_reason'] );
 
 		// Rate cap exhausted -> skipped.
-		$this->transients[ MemoryProfiler::RATE_CAP_TRANSIENT ] = MemoryProfiler::RATE_CAP_LIMIT;
+		$this->transients[ AtomicCounter::bucket_key( MemoryProfiler::RATE_CAP_TRANSIENT, 300 ) ] = MemoryProfiler::RATE_CAP_LIMIT;
 		self::assertNull( $profiler->record( 20 * 1048576, 20 * 1048576, '256M', 2001.0 ) );
 	}
 }

@@ -229,8 +229,8 @@ final class SystemListenerTest extends ListenerTestCase {
 		$same                  = new \Plugin_Upgrader();
 		$same->new_plugin_data = [ 'Name' => 'Same', 'Version' => '2.0' ];
 		$same->result          = [ 'destination_name' => 'same' ];
-		$this->fire( 'upgrader_pre_install', true, [ 'plugin' => 'same/same.php' ] );
 		Functions\when( 'get_plugins' )->justReturn( [ 'same/same.php' => [ 'Name' => 'Same', 'Version' => '2.0' ] ] );
+		$this->fire( 'upgrader_pre_install', true, [ 'plugin' => 'same/same.php' ] );
 		$this->fire( 'upgrader_process_complete', $same, [ 'type' => 'plugin', 'action' => 'update', 'plugins' => [ 'same/same.php' ] ] );
 
 		self::assertSame( [], $this->sink->events );

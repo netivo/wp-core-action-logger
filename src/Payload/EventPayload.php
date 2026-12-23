@@ -263,7 +263,8 @@ final class EventPayload {
 		$entity = $this->entity;
 		foreach ( self::ENTITY_LIMITS as $key => $limit ) {
 			if ( isset( $entity[ $key ] ) && is_scalar( $entity[ $key ] ) ) {
-				$entity[ $key ] = mb_substr( (string) $entity[ $key ], 0, $limit );
+				$raw            = (string) $entity[ $key ];
+				$entity[ $key ] = function_exists( 'mb_substr' ) ? mb_substr( $raw, 0, $limit, 'UTF-8' ) : substr( $raw, 0, $limit );
 			}
 		}
 

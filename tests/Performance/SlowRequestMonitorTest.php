@@ -9,6 +9,7 @@ use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Performance\ExternalCallCollector;
 use Netivo\Module\ActionLogger\Performance\SlowRequestMonitor;
 use Netivo\Module\ActionLogger\Tests\TestCase;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\DeliveryResult;
 use Netivo\Module\ActionLogger\Vitals\BotClassifier;
@@ -86,7 +87,7 @@ final class SlowRequestMonitorTest extends TestCase {
 		self::assertSame( '/checkout/', $sample['url_path'] );
 
 		// Rate cap reached -> ignored.
-		$this->transients[ SlowRequestMonitor::RATE_CAP_TRANSIENT ] = SlowRequestMonitor::RATE_CAP_PER_MINUTE;
+		$this->transients[ AtomicCounter::bucket_key( SlowRequestMonitor::RATE_CAP_TRANSIENT, MINUTE_IN_SECONDS ) ] = SlowRequestMonitor::RATE_CAP_PER_MINUTE;
 		self::assertNull( $monitor->record( 1003.0 ) );
 	}
 

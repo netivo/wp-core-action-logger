@@ -97,6 +97,7 @@ final class ResourcePressureMonitorTest extends TestCase {
 		$disabled->inspect( 99 * 1024 * 1024, '100M', 1000, [] );
 
 		Functions\when( 'get_transient' )->justReturn( ResourcePressureMonitor::RATE_CAP_LIMIT );
+		Functions\when( 'set_transient' )->justReturn( true );
 		$capped = new ResourcePressureMonitor( Config::from_array( [] ), $sink );
 		$capped->inspect( 95 * 1024 * 1024, '100M', 10, array_fill( 0, 10, 'x' ) );
 

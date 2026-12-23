@@ -7,6 +7,7 @@ namespace Netivo\Module\ActionLogger\Tests\Listeners;
 use Brain\Monkey\Functions;
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Listeners\HttpFailureListener;
+use Netivo\Module\ActionLogger\Transport\AtomicCounter;
 use WP_Error;
 
 final class HttpFailureListenerTest extends ListenerTestCase {
@@ -80,13 +81,13 @@ final class HttpFailureListenerTest extends ListenerTestCase {
 		self::assertCount( 1, $this->sink->events );
 
 		// Sliding cap (10 per 5 min) drops further events once reached.
-		$this->transients[ HttpFailureListener::RATE_CAP_TRANSIENT ] = HttpFailureListener::RATE_CAP_LIMIT;
+		$this->transients[ AtomicCounter::bucket_key( HttpFailureListener::RATE_CAP_TRANSIENT, 300 ) ] = HttpFailureListener::RATE_CAP_LIMIT;
 		$this->fire( 'http_api_debug', [ 'response' => [ 'code' => 504 ] ], 'response', 'WP_Http_Curl', [], 'https://vendor.example/other' );
 		self::assertCount( 1, $this->sink->events );
 	}
 
 	public function test_escalates_5xx_burst_to_critical_while_keeping_429_as_warning(): void {
-		$this->transients[ HttpFailureListener::RATE_CAP_TRANSIENT ] = 4;
+		$this->transients[ AtomicCounter::bucket_key( HttpFailureListener::RATE_CAP_TRANSIENT, 300 ) ] = 4;
 
 		$this->fire( 'http_api_debug', [ 'response' => [ 'code' => 429 ] ], 'response', 'WP_Http_Curl', [], 'https://vendor.example/rl' );
 		$this->fire( 'http_api_debug', [ 'response' => [ 'code' => 502 ] ], 'response', 'WP_Http_Curl', [], 'https://vendor.example/down' );

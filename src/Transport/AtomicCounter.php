@@ -65,7 +65,7 @@ final class AtomicCounter {
 		try {
 			$use_ext = function_exists( 'wp_using_ext_object_cache' ) && (bool) wp_using_ext_object_cache();
 			if ( $use_ext && function_exists( 'wp_cache_add' ) && function_exists( 'wp_cache_incr' ) ) {
-				wp_cache_add( $bucket_key, 0, self::CACHE_GROUP, $remaining );
+				wp_cache_add( $bucket_key, 0, self::CACHE_GROUP, $remaining ); // phpcs:ignore WordPressVIPMinimum.Performance.LowExpiryCacheTime.CacheTimeUndetermined -- fixed-window counter intentionally expires at window boundary.
 				$val = wp_cache_incr( $bucket_key, 1, self::CACHE_GROUP );
 				if ( is_int( $val ) && $val > 0 ) {
 					return $val;
@@ -82,7 +82,7 @@ final class AtomicCounter {
 				&& method_exists( $wpdb, 'prepare' )
 				&& method_exists( $wpdb, 'get_var' )
 			) {
-				$wpdb->query(
+				$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- atomic fixed-window counter increment on non-autoloaded option.
 					$wpdb->prepare(
 						"INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, '1', 'no') ON DUPLICATE KEY UPDATE option_value = CAST(option_value AS UNSIGNED) + 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->options.
 						$bucket_key
@@ -91,7 +91,7 @@ final class AtomicCounter {
 				if ( function_exists( 'wp_cache_delete' ) ) {
 					wp_cache_delete( $bucket_key, 'options' );
 				}
-				$count = (int) $wpdb->get_var(
+				$count = (int) $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- reads the just-incremented atomic counter directly from $wpdb->options.
 					$wpdb->prepare(
 						"SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->options.
 						$bucket_key
@@ -99,7 +99,7 @@ final class AtomicCounter {
 				);
 				if ( 1 === $count ) {
 					$stale_key = $key . '_' . ( $window - 2 );
-					$wpdb->query(
+					$wpdb->query( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- prunes stale fixed-window counter row from 2 windows ago.
 						$wpdb->prepare(
 							"DELETE FROM {$wpdb->options} WHERE option_name = %s", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->options.
 							$stale_key
@@ -154,7 +154,7 @@ final class AtomicCounter {
 				&& method_exists( $wpdb, 'get_var' )
 				&& method_exists( $wpdb, 'prepare' )
 			) {
-				$val = $wpdb->get_var(
+				$val = $wpdb->get_var( // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- reads atomic counter directly when no external object cache is active.
 					$wpdb->prepare(
 						"SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->options.
 						$bucket_key

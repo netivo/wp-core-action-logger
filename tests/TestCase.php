@@ -23,7 +23,8 @@ abstract class TestCase extends PhpUnitTestCase {
 			[
 				'wp_unslash'          => null,
 				'sanitize_text_field' => null,
-				'sanitize_key'        => null,
+				'sanitize_key'              => null,
+				'wp_using_ext_object_cache' => false,
 			]
 		);
 	}

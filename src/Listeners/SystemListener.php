@@ -475,8 +475,10 @@ class SystemListener extends AbstractListener {
 		} elseif ( $upgrader instanceof Theme_Upgrader ) {
 			$data = $upgrader->new_theme_data;
 		}
-		$slug        = isset( $upgrader->result['destination_name'] ) && is_string( $upgrader->result['destination_name'] )
-			? $upgrader->result['destination_name']
+		/** @var array<string, mixed> $result */
+		$result      = $upgrader->result;
+		$slug        = isset( $result['destination_name'] ) && is_string( $result['destination_name'] )
+			? $result['destination_name']
 			: '';
 		$new_version = isset( $data['Version'] ) ? (string) $data['Version'] : '';
 

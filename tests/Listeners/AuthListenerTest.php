@@ -55,7 +55,7 @@ final class AuthListenerTest extends ListenerTestCase {
 	 * @param array<string, mixed> $store Backing array.
 	 */
 	private function stubTransients( array &$store ): void {
-		Functions\when( 'wp_using_ext_object_cache' )->justReturn( true );
+		Functions\when( 'wp_using_ext_object_cache' )->justReturn( false );
 		Functions\when( 'get_transient' )->alias(
 			static function ( string $key ) use ( &$store ): mixed {
 				return $store[ $key ] ?? false;
@@ -116,9 +116,15 @@ final class AuthListenerTest extends ListenerTestCase {
 		self::assertCount( 2, $this->sink->events );
 
 		// After the window, the next event reports how many attempts were suppressed.
-		foreach ( $store as $key => $record ) {
-			$store[ $key ]['start'] = $record['start'] - AuthListener::FAILED_LOGIN_WINDOW - 1;
+		$shifted = [];
+		foreach ( $store as $key => $count ) {
+			$pos = strrpos( $key, '_' );
+			if ( false !== $pos ) {
+				$window                                                  = (int) substr( $key, $pos + 1 );
+				$shifted[ substr( $key, 0, $pos + 1 ) . ( $window - 1 ) ] = $count;
+			}
 		}
+		$store = $shifted;
 		$this->fire( 'wp_login_failed', 'root', new WP_Error( 'incorrect_password', 'x' ) );
 		self::assertCount( 3, $this->sink->events );
 		self::assertSame( 4, $this->last()['metadata']['repeated_attempts'] );
@@ -190,9 +196,15 @@ final class AuthListenerTest extends ListenerTestCase {
 		$this->fire( 'xmlrpc_call', 'wp.getUsersBlogs' );
 		self::assertSame( [ 'xmlrpc_called' ], $this->sink->actions() );
 
-		foreach ( $store as $key => $record ) {
-			$store[ $key ]['start'] = $record['start'] - AuthListener::FAILED_LOGIN_WINDOW - 1;
+		$shifted = [];
+		foreach ( $store as $key => $count ) {
+			$pos = strrpos( $key, '_' );
+			if ( false !== $pos ) {
+				$window                                                  = (int) substr( $key, $pos + 1 );
+				$shifted[ substr( $key, 0, $pos + 1 ) . ( $window - 1 ) ] = $count;
+			}
 		}
+		$store = $shifted;
 
 		$this->fire( 'xmlrpc_call', 'wp.getUsersBlogs' );
 		self::assertCount( 2, $this->sink->events );
@@ -223,7 +235,9 @@ final class AuthListenerTest extends ListenerTestCase {
 			}
 		);
 		Functions\when( 'wp_cache_get' )->alias(
-			static fn ( string $key, string $group = '' ): mixed => $store[ $group . ':' . $key ] ?? false
+			static function ( string $key, string $group = '' ) use ( &$store ): mixed {
+				return $store[ $group . ':' . $key ] ?? false;
+			}
 		);
 		Functions\when( 'username_exists' )->justReturn( 3 );
 		Functions\when( 'email_exists' )->justReturn( false );

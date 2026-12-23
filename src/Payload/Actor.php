@@ -149,7 +149,7 @@ final class Actor {
 			return null;
 		}
 
-		return mb_substr( $value, 0, $length );
+		return function_exists( 'mb_substr' ) ? mb_substr( $value, 0, $length, 'UTF-8' ) : substr( $value, 0, $length );
 	}
 
 	/**

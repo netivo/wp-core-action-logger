@@ -270,6 +270,7 @@ final class WooCommerceListenerTest extends ListenerTestCase {
 	}
 
 	public function test_logs_webhook_disabled_only_on_status_transition_when_snapshot_present(): void {
+		Functions\when( 'wp_parse_url' )->alias( 'parse_url' );
 		Functions\when( 'wc_get_webhook' )->justReturn(
 			new class() {
 				public function get_name(): string {
@@ -290,18 +291,36 @@ final class WooCommerceListenerTest extends ListenerTestCase {
 			}
 		);
 
-		$unchanged = Mockery::mock();
-		$unchanged->shouldReceive( 'get_id' )->andReturn( 44 );
-		$unchanged->shouldReceive( 'get_changes' )->andReturn( [] );
-		$unchanged->shouldReceive( 'get_data' )->andReturn( [ 'status' => 'disabled' ] );
+		$unchanged = new class() {
+			public function get_id(): int {
+				return 44;
+			}
+			/** @return array<string, mixed> */
+			public function get_changes(): array {
+				return [];
+			}
+			/** @return array<string, mixed> */
+			public function get_data(): array {
+				return [ 'status' => 'disabled' ];
+			}
+		};
 		$this->fire( 'woocommerce_before_webhook_object_save', $unchanged );
 		$this->fire( 'woocommerce_webhook_updated', 44 );
 		self::assertSame( [], $this->sink->actions() );
 
-		$transition = Mockery::mock();
-		$transition->shouldReceive( 'get_id' )->andReturn( 44 );
-		$transition->shouldReceive( 'get_changes' )->andReturn( [ 'status' => 'disabled' ] );
-		$transition->shouldReceive( 'get_data' )->andReturn( [ 'status' => 'active' ] );
+		$transition = new class() {
+			public function get_id(): int {
+				return 44;
+			}
+			/** @return array<string, mixed> */
+			public function get_changes(): array {
+				return [ 'status' => 'disabled' ];
+			}
+			/** @return array<string, mixed> */
+			public function get_data(): array {
+				return [ 'status' => 'active' ];
+			}
+		};
 		$this->fire( 'woocommerce_before_webhook_object_save', $transition );
 		$this->fire( 'woocommerce_webhook_updated', 44 );
 		self::assertSame( [ 'webhook_disabled' ], $this->sink->actions() );

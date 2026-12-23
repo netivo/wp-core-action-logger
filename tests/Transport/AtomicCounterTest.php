@@ -32,7 +32,9 @@ final class AtomicCounterTest extends TestCase {
 			}
 		);
 		Functions\when( 'wp_cache_get' )->alias(
-			static fn ( string $key, string $group = '' ): mixed => $store[ $group . ':' . $key ] ?? false
+			static function ( string $key, string $group = '' ) use ( &$store ): mixed {
+				return $store[ $group . ':' . $key ] ?? false;
+			}
 		);
 
 		self::assertSame( 1, AtomicCounter::increment( 'nt_al_test', 300, 1000 ) );
@@ -44,7 +46,11 @@ final class AtomicCounterTest extends TestCase {
 	public function test_falls_back_to_transients_when_wpdb_is_missing(): void {
 		$transients = [];
 		Functions\when( 'wp_using_ext_object_cache' )->justReturn( false );
-		Functions\when( 'get_transient' )->alias( static fn ( string $key ): mixed => $transients[ $key ] ?? false );
+		Functions\when( 'get_transient' )->alias(
+			static function ( string $key ) use ( &$transients ): mixed {
+				return $transients[ $key ] ?? false;
+			}
+		);
 		Functions\when( 'set_transient' )->alias(
 			static function ( string $key, mixed $val ) use ( &$transients ): bool {
 				$transients[ $key ] = $val;
