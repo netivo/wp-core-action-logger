@@ -164,4 +164,20 @@ final class UserListenerTest extends ListenerTestCase {
 		self::assertSame( [ 'added_role' => [ 'old' => null, 'new' => 'administrator' ] ], $this->sink->events[0]->changes() );
 		self::assertSame( 'critical', $this->sink->events[1]->severity() );
 	}
+
+	public function test_subsequent_capability_meta_tampering_after_role_change_is_still_logged(): void {
+		Functions\when( 'get_userdata' )->justReturn( self::user( [ 'roles' => [ 'subscriber' ] ] ) );
+
+		// Immediate write matching expected role is suppressed once.
+		$this->fire( 'user_register', 25, [ 'role' => 'subscriber' ] );
+		$this->fire( 'added_user_meta', 1, 25, 'wp_capabilities', [ 'subscriber' => true ] );
+		// Later direct escalation in the same request must still be logged.
+		$this->fire( 'updated_user_meta', 2, 25, 'wp_capabilities', [ 'administrator' => true ] );
+
+		// Unexpected privileged role right after set_user_role is never suppressed.
+		$this->fire( 'set_user_role', 26, 'subscriber', [ 'customer' ] );
+		$this->fire( 'updated_user_meta', 3, 26, 'wp_capabilities', [ 'administrator' => true ] );
+
+		self::assertSame( [ 'user_created', 'user_capabilities_modified', 'user_role_changed', 'user_capabilities_modified' ], $this->sink->actions() );
+	}
 }

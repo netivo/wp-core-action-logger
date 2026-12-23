@@ -34,10 +34,11 @@ class UserListener extends AbstractListener {
 	private const PRIVILEGED_ROLES = [ 'administrator', 'shop_manager' ];
 
 	/**
-	 * User IDs whose role/account creation was already handled in this request,
-	 * so subsequent wp_capabilities meta updates are not double-logged.
+	 * One-shot suppression budgets for users whose role/account creation was
+	 * just handled, so only the immediate wp_capabilities / user_level meta
+	 * writes caused by that call are skipped while later tampering is still logged.
 	 *
-	 * @var array<int, bool>
+	 * @var array<int, array{capabilities: int, user_level: int, expected_roles: string[]|null}>
 	 */
 	private array $handled_role_users = [];
 
@@ -68,8 +69,15 @@ class UserListener extends AbstractListener {
 	 * @return void
 	 */
 	public function user_registered( int $user_id, array $userdata = [] ): void {
-		$this->handled_role_users[ $user_id ] = true;
-		$user                                 = get_userdata( $user_id );
+		$user     = get_userdata( $user_id );
+		$expected = $user instanceof WP_User ? array_values( $user->roles ) : null;
+		if ( isset( $userdata['role'] ) && is_string( $userdata['role'] ) && '' !== $userdata['role'] ) {
+			$expected = $expected ?? [];
+			if ( ! in_array( $userdata['role'], $expected, true ) ) {
+				$expected[] = $userdata['role'];
+			}
+		}
+		$this->mark_role_budget( $user_id, $expected );
 		if ( ! $user instanceof WP_User ) {
 			return;
 		}
@@ -129,7 +137,7 @@ class UserListener extends AbstractListener {
 	 * @return void
 	 */
 	public function role_changed( int $user_id, string $role, array $old_roles = [] ): void {
-		$this->handled_role_users[ $user_id ] = true;
+		$this->mark_role_budget( $user_id, '' === $role ? [] : [ $role ] );
 		if ( [] === $old_roles || [ $role ] === array_values( $old_roles ) ) {
 			return;
 		}
@@ -160,12 +168,16 @@ class UserListener extends AbstractListener {
 	 * @return void
 	 */
 	public function role_added( int $user_id, string $role ): void {
-		$this->handled_role_users[ $user_id ] = true;
+		$user     = get_userdata( $user_id );
+		$expected = $user instanceof WP_User ? array_values( $user->roles ) : null;
+		if ( '' !== $role && null !== $expected && ! in_array( $role, $expected, true ) ) {
+			$expected[] = $role;
+		}
+		$this->mark_role_budget( $user_id, $expected );
 		if ( '' === $role ) {
 			return;
 		}
 
-		$user   = get_userdata( $user_id );
 		$entity = $user instanceof WP_User ? $this->user_entity( $user ) : [
 			'type' => 'user',
 			'id'   => $user_id,
@@ -191,9 +203,8 @@ class UserListener extends AbstractListener {
 	 * @return void
 	 */
 	public function super_admin_granted( int $user_id ): void {
-		$this->handled_role_users[ $user_id ] = true;
-		$user                                 = get_userdata( $user_id );
-		$entity                               = $user instanceof WP_User ? $this->user_entity( $user ) : [
+		$user   = get_userdata( $user_id );
+		$entity = $user instanceof WP_User ? $this->user_entity( $user ) : [
 			'type' => 'user',
 			'id'   => $user_id,
 		];
@@ -281,10 +292,11 @@ class UserListener extends AbstractListener {
 	 * @return void
 	 */
 	private function handle_capability_meta_change( int $user_id, string $meta_key, mixed $meta_value, string $operation ): void {
-		if ( 1 !== preg_match( '/(?:^|_)(?:capabilities|user_level)$/', $meta_key ) ) {
+		if ( 1 !== preg_match( '/(?:^|_)(capabilities|user_level)$/', $meta_key, $matches ) ) {
 			return;
 		}
-		if ( isset( $this->handled_role_users[ $user_id ] ) ) {
+		$suffix = $matches[1];
+		if ( $this->consume_role_budget( $user_id, $suffix, $meta_value ) ) {
 			return;
 		}
 
@@ -329,6 +341,63 @@ class UserListener extends AbstractListener {
 			'id'    => (int) $user->ID,
 			'title' => $user->user_login,
 		];
+	}
+
+	/**
+	 * Records a one-shot suppression budget for the immediate capabilities and
+	 * user_level meta writes emitted by a tracked role/account hook.
+	 *
+	 * @param int           $user_id        Target user ID.
+	 * @param string[]|null $expected_roles Roles expected on the capability map, if known.
+	 *
+	 * @return void
+	 */
+	private function mark_role_budget( int $user_id, ?array $expected_roles ): void {
+		$this->handled_role_users[ $user_id ] = [
+			'capabilities'   => 1,
+			'user_level'     => 1,
+			'expected_roles' => $expected_roles,
+		];
+	}
+
+	/**
+	 * Consumes one suppression budget slot if present and safe. Grants of
+	 * privileged roles outside the expected role set are never suppressed.
+	 *
+	 * @param int    $user_id    Target user ID.
+	 * @param string $suffix     `capabilities` or `user_level`.
+	 * @param mixed  $meta_value Written meta value.
+	 *
+	 * @return bool True when the meta write should be suppressed.
+	 */
+	private function consume_role_budget( int $user_id, string $suffix, mixed $meta_value ): bool {
+		if ( ! isset( $this->handled_role_users[ $user_id ] ) ) {
+			return false;
+		}
+		$budget = $this->handled_role_users[ $user_id ];
+		if ( 'capabilities' !== $suffix && 'user_level' !== $suffix ) {
+			return false;
+		}
+		if ( $budget[ $suffix ] <= 0 ) {
+			return false;
+		}
+		if ( 'capabilities' === $suffix && is_array( $meta_value ) && null !== $budget['expected_roles'] ) {
+			$granted    = array_keys( array_filter( $meta_value ) );
+			$unexpected = array_diff( $granted, $budget['expected_roles'] );
+			if ( [] !== array_intersect( $unexpected, self::PRIVILEGED_ROLES ) ) {
+				unset( $this->handled_role_users[ $user_id ] );
+
+				return false;
+			}
+		}
+		--$budget[ $suffix ];
+		if ( $budget['capabilities'] <= 0 && $budget['user_level'] <= 0 ) {
+			unset( $this->handled_role_users[ $user_id ] );
+		} else {
+			$this->handled_role_users[ $user_id ] = $budget;
+		}
+
+		return true;
 	}
 
 	/**

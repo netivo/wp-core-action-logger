@@ -27,6 +27,9 @@ final class QueueWorkerTest extends TestCase {
 	/** @var Status&MockInterface */
 	private Status $status;
 
+	/** @var array<string, mixed> */
+	private array $options = [];
+
 	private QueueWorker $worker;
 
 	protected function setUp(): void {
@@ -34,9 +37,25 @@ final class QueueWorkerTest extends TestCase {
 		if ( ! defined( 'MINUTE_IN_SECONDS' ) ) {
 			define( 'MINUTE_IN_SECONDS', 60 );
 		}
-		Functions\when( 'add_option' )->justReturn( true );
-		Functions\when( 'get_option' )->justReturn( 0 );
-		Functions\when( 'delete_option' )->justReturn( true );
+		$this->options = [];
+		Functions\when( 'add_option' )->alias(
+			function ( string $name, mixed $value ): bool {
+				if ( array_key_exists( $name, $this->options ) ) {
+					return false;
+				}
+				$this->options[ $name ] = $value;
+
+				return true;
+			}
+		);
+		Functions\when( 'get_option' )->alias( fn ( string $name, mixed $default = false ): mixed => $this->options[ $name ] ?? $default );
+		Functions\when( 'delete_option' )->alias(
+			function ( string $name ): bool {
+				unset( $this->options[ $name ] );
+
+				return true;
+			}
+		);
 
 		$this->queue  = Mockery::mock( Queue::class );
 		$this->client = Mockery::mock( Client::class );
@@ -183,17 +202,23 @@ final class QueueWorkerTest extends TestCase {
 	}
 
 	public function test_releases_lock_and_swallows_errors(): void {
-		$released = false;
-		Functions\when( 'delete_option' )->alias(
-			static function () use ( &$released ): bool {
-				$released = true;
-
-				return true;
-			}
-		);
 		$this->queue->expects( 'due' )->andThrow( new RuntimeException( 'db gone' ) );
 
 		self::assertSame( 0, $this->worker->drain() );
-		self::assertTrue( $released );
+		self::assertArrayNotHasKey( QueueWorker::LOCK, $this->options );
+	}
+
+	public function test_does_not_release_lock_when_another_worker_owns_it(): void {
+		$other_token = ( time() + 1 ) . ':other-worker-token';
+		$this->queue->expects( 'due' )->andReturnUsing(
+			function () use ( $other_token ): array {
+				$this->options[ QueueWorker::LOCK ] = $other_token;
+
+				return [];
+			}
+		);
+
+		$this->worker->drain();
+		self::assertSame( $other_token, $this->options[ QueueWorker::LOCK ] ?? null );
 	}
 }

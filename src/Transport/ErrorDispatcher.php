@@ -28,9 +28,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 class ErrorDispatcher implements ErrorSink {
 
 	/**
-	 * Events per ingestion request (the API accepts up to 500).
+	 * Events per ingestion request (matches QueueWorker::BATCH_SIZE so retries keep stable batch IDs).
 	 */
-	public const BATCH_SIZE = 100;
+	public const BATCH_SIZE = 50;
 
 	/**
 	 * Errors captured during this request.

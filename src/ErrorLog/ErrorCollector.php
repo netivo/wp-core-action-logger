@@ -39,9 +39,16 @@ class ErrorCollector {
 	public const SCHEDULE = 'nt_action_logger_twelve_minutes';
 
 	/**
-	 * Events per ingestion request (the API accepts up to 500).
+	 * Events per ingestion request (matches QueueWorker::BATCH_SIZE so retries keep stable batch IDs).
 	 */
-	public const BATCH_SIZE = 100;
+	public const BATCH_SIZE = 50;
+
+	/**
+	 * Owned lock option value for conditional stale takeover and release.
+	 *
+	 * @var string|null
+	 */
+	private ?string $lock_value = null;
 
 	/**
 	 * Non-autoloaded option acting as an atomic concurrency lock for collect().
@@ -264,7 +271,8 @@ class ErrorCollector {
 	}
 
 	/**
-	 * Attempts to acquire the atomic collector lock option, taking over stale locks.
+	 * Attempts to acquire the atomic collector lock option, taking over stale locks
+	 * via compare-and-swap when `$wpdb` is available.
 	 *
 	 * @return bool
 	 */
@@ -273,16 +281,39 @@ class ErrorCollector {
 			return true;
 		}
 
-		$now = time();
-		if ( add_option( self::LOCK_OPTION, (string) $now, '', false ) ) {
+		$now       = time();
+		$new_value = $now . ':' . bin2hex( random_bytes( 8 ) );
+		if ( add_option( self::LOCK_OPTION, $new_value, '', false ) ) {
+			$this->lock_value = $new_value;
+
 			return true;
 		}
 
-		$locked_at = function_exists( 'get_option' ) ? (int) get_option( self::LOCK_OPTION, 0 ) : 0;
-		if ( $now - $locked_at >= self::LOCK_TTL ) {
-			if ( function_exists( 'update_option' ) ) {
-				update_option( self::LOCK_OPTION, (string) $now, false );
+		$raw       = function_exists( 'get_option' ) ? get_option( self::LOCK_OPTION, '' ) : '';
+		$raw_str   = is_scalar( $raw ) ? (string) $raw : '';
+		$locked_at = (int) $raw_str;
+		if ( $now - $locked_at < self::LOCK_TTL ) {
+			return false;
+		}
+
+		$wpdb = $GLOBALS['wpdb'] ?? null;
+		if ( is_object( $wpdb ) && isset( $wpdb->options ) && is_string( $wpdb->options ) && method_exists( $wpdb, 'query' ) && method_exists( $wpdb, 'prepare' ) ) {
+			$updated = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $new_value, self::LOCK_OPTION, $raw_str ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- atomic compare-and-swap lock takeover.
+			if ( 1 === (int) $updated ) {
+				if ( function_exists( 'wp_cache_delete' ) ) {
+					wp_cache_delete( self::LOCK_OPTION, 'options' );
+				}
+				$this->lock_value = $new_value;
+
+				return true;
 			}
+
+			return false;
+		}
+
+		if ( function_exists( 'update_option' ) ) {
+			update_option( self::LOCK_OPTION, $new_value, false );
+			$this->lock_value = $new_value;
 
 			return true;
 		}
@@ -291,13 +322,32 @@ class ErrorCollector {
 	}
 
 	/**
-	 * Releases the collector lock option.
+	 * Releases the collector lock option only when this instance still owns it.
 	 *
 	 * @return void
 	 */
 	private function release_lock(): void {
+		$owned            = $this->lock_value;
+		$this->lock_value = null;
+		if ( null === $owned ) {
+			return;
+		}
+
+		$wpdb = $GLOBALS['wpdb'] ?? null;
+		if ( is_object( $wpdb ) && isset( $wpdb->options ) && is_string( $wpdb->options ) && method_exists( $wpdb, 'query' ) && method_exists( $wpdb, 'prepare' ) ) {
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::LOCK_OPTION, $owned ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching,WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- owner-checked lock release.
+			if ( function_exists( 'wp_cache_delete' ) ) {
+				wp_cache_delete( self::LOCK_OPTION, 'options' );
+			}
+
+			return;
+		}
+
 		if ( function_exists( 'delete_option' ) ) {
-			delete_option( self::LOCK_OPTION );
+			$current = function_exists( 'get_option' ) ? get_option( self::LOCK_OPTION, null ) : $owned;
+			if ( is_scalar( $current ) && (string) $current === $owned ) {
+				delete_option( self::LOCK_OPTION );
+			}
 		}
 	}
 

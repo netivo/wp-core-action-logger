@@ -125,11 +125,20 @@ final class AuthListenerTest extends ListenerTestCase {
 	}
 
 	public function test_logs_password_reset_flow_without_the_password(): void {
+		Functions\when( 'username_exists' )->alias( static fn ( string $name ): int|false => 'editor' === $name ? 7 : false );
+		Functions\when( 'email_exists' )->justReturn( false );
+		Functions\when( 'wp_salt' )->justReturn( 'test-salt' );
+
 		$this->fire( 'retrieve_password', 'editor' );
+		$this->fire( 'retrieve_password', 'accidental-pasted-password' );
 		$this->fire( 'after_password_reset', self::editor(), 'n3w-Secret!' );
 
-		self::assertSame( [ 'password_reset_requested', 'password_reset' ], $this->sink->actions() );
+		self::assertSame( [ 'password_reset_requested', 'password_reset_requested', 'password_reset' ], $this->sink->actions() );
+		self::assertSame( 'editor', $this->sink->events[0]->entity()['title'] );
+		self::assertMatchesRegularExpression( '/^\[unknown:[0-9a-f]{12}\]$/', $this->sink->events[1]->entity()['title'] );
+		self::assertMatchesRegularExpression( '/^\[unknown:[0-9a-f]{12}\]$/', $this->sink->events[1]->actor()->to_array()['login'] );
 		self::assertSame( 'warning', $this->last()['severity'] );
+		self::assertStringNotContainsString( 'accidental-pasted-password', (string) json_encode( $this->sink->payloads() ) );
 		self::assertStringNotContainsString( 'n3w-Secret!', (string) json_encode( $this->sink->payloads() ) );
 	}
 

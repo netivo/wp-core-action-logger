@@ -343,7 +343,8 @@ class AuthListener extends AbstractListener {
 			}
 		}
 
-		$this->log( 'auth', 'password_reset_requested', [ 'type' => 'user', 'title' => $user_login ], null, [], 'info', $this->anonymous( $user_login ), $roles );
+		$label = $this->loggable_username( $user_login );
+		$this->log( 'auth', 'password_reset_requested', [ 'type' => 'user', 'title' => $label ], null, [], 'info', $this->anonymous( $label ), $roles );
 	}
 
 	/**
