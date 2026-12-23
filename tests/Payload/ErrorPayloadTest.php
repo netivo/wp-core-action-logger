@@ -108,4 +108,20 @@ final class ErrorPayloadTest extends TestCase {
 
 		self::assertSame( 'Unknown error', $data['message'] );
 	}
+
+	public function test_supports_deterministic_uuid5_error_id_override(): void {
+		$id1 = ErrorPayload::uuid5( 'wp_debug_log|fatal|boom.php|10|2026-12-23T00:00:00.000Z|Boom|1' );
+		$id2 = ErrorPayload::uuid5( 'wp_debug_log|fatal|boom.php|10|2026-12-23T00:00:00.000Z|Boom|1' );
+		$id3 = ErrorPayload::uuid5( 'wp_debug_log|fatal|boom.php|10|2026-12-23T00:00:00.000Z|Boom|2' );
+
+		self::assertSame( $id1, $id2 );
+		self::assertNotSame( $id1, $id3 );
+		self::assertMatchesRegularExpression( '/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $id1 );
+
+		$data = ErrorPayload::create( 'wp_debug_log', 'fatal', 'Boom', null, null, null, [], null, 1, null, $id1 )->to_array();
+		self::assertSame( $id1, $data['error_id'] );
+
+		$fallback = ErrorPayload::create( 'wp_debug_log', 'fatal', 'Boom', null, null, null, [], null, 1, null, 'not-a-uuid' )->to_array();
+		self::assertMatchesRegularExpression( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $fallback['error_id'] );
+	}
 }

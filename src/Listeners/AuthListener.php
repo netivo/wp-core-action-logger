@@ -48,6 +48,16 @@ class AuthListener extends AbstractListener {
 	private const XMLRPC_THROTTLE_PREFIX = 'nt_al_xr_';
 
 	/**
+	 * Single non-autoloaded option holding throttle buckets when no external object cache is active.
+	 */
+	public const THROTTLE_OPTION = 'nt_action_logger_auth_throttles';
+
+	/**
+	 * Maximum buckets stored in THROTTLE_OPTION when running without an external object cache.
+	 */
+	public const MAX_OPTION_BUCKETS = 256;
+
+	/**
 	 * How long the aggregation counters are kept (seconds); longer than the window
 	 * so the suppressed count survives until the next event reports it.
 	 */
@@ -172,16 +182,61 @@ class AuthListener extends AbstractListener {
 		$key = $prefix . substr( hash( 'sha256', $ip . '|' . strtolower( trim( $key_part ) ) ), 0, 32 );
 		$now = time();
 
-		$record = get_transient( $key );
-		if ( is_array( $record ) && isset( $record['start'], $record['n'] ) && $now - (int) $record['start'] < self::FAILED_LOGIN_WINDOW ) {
-			set_transient( $key, [ 'start' => (int) $record['start'], 'n' => (int) $record['n'] + 1 ], self::THROTTLE_TTL );
+		$use_object_cache = function_exists( 'wp_using_ext_object_cache' ) && (bool) wp_using_ext_object_cache();
+		if ( $use_object_cache || ! function_exists( 'get_option' ) || ! function_exists( 'update_option' ) ) {
+			$record = get_transient( $key );
+			if ( is_array( $record ) && isset( $record['start'], $record['n'] ) && $now - (int) $record['start'] < self::FAILED_LOGIN_WINDOW ) {
+				set_transient( $key, [ 'start' => (int) $record['start'], 'n' => (int) $record['n'] + 1 ], self::THROTTLE_TTL );
+
+				return null;
+			}
+
+			set_transient( $key, [ 'start' => $now, 'n' => 0 ], self::THROTTLE_TTL );
+
+			return is_array( $record ) ? (int) ( $record['n'] ?? 0 ) : 0;
+		}
+
+		$raw_buckets = get_option( self::THROTTLE_OPTION, [] );
+		$buckets     = [];
+		if ( is_array( $raw_buckets ) ) {
+			foreach ( $raw_buckets as $bucket_key => $entry ) {
+				if ( is_string( $bucket_key ) && is_array( $entry ) && isset( $entry['start'], $entry['n'] ) && $now - (int) $entry['start'] < self::THROTTLE_TTL ) {
+					$buckets[ $bucket_key ] = [
+						'start' => (int) $entry['start'],
+						'n'     => (int) $entry['n'],
+					];
+				}
+			}
+		}
+
+		$record = $buckets[ $key ] ?? null;
+		if ( is_array( $record ) && $now - $record['start'] < self::FAILED_LOGIN_WINDOW ) {
+			$buckets[ $key ] = [ 'start' => $record['start'], 'n' => $record['n'] + 1 ];
+			$this->persist_throttle_buckets( $buckets );
 
 			return null;
 		}
 
-		set_transient( $key, [ 'start' => $now, 'n' => 0 ], self::THROTTLE_TTL );
+		$buckets[ $key ] = [ 'start' => $now, 'n' => 0 ];
+		$this->persist_throttle_buckets( $buckets );
 
-		return is_array( $record ) ? (int) ( $record['n'] ?? 0 ) : 0;
+		return is_array( $record ) ? $record['n'] : 0;
+	}
+
+	/**
+	 * Caps and saves the DB-backed throttle buckets in a single non-autoloaded option.
+	 *
+	 * @param array<string, array{start: int, n: int}> $buckets Active throttle buckets.
+	 *
+	 * @return void
+	 */
+	private function persist_throttle_buckets( array $buckets ): void {
+		if ( count( $buckets ) > self::MAX_OPTION_BUCKETS ) {
+			uasort( $buckets, static fn ( array $a, array $b ): int => $a['start'] <=> $b['start'] );
+			$buckets = array_slice( $buckets, -self::MAX_OPTION_BUCKETS, null, true );
+		}
+
+		update_option( self::THROTTLE_OPTION, $buckets, false );
 	}
 
 	/**

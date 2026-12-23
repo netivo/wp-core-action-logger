@@ -7,6 +7,7 @@
 
 namespace Netivo\Module\ActionLogger\ErrorLog;
 
+use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Payload\ErrorPayload;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\ErrorQueue;
@@ -43,6 +44,38 @@ class ErrorCollector {
 	public const BATCH_SIZE = 100;
 
 	/**
+	 * Non-autoloaded option acting as an atomic concurrency lock for collect().
+	 */
+	public const LOCK_OPTION = 'nt_action_logger_error_collector_lock';
+
+	/**
+	 * Seconds after which an un-released collector lock is considered stale.
+	 */
+	public const LOCK_TTL = 180;
+
+	/**
+	 * PHP-origin tailed log sources whose non-fatal lines are redundant when
+	 * RuntimeInterceptor already captures them in real time.
+	 *
+	 * @var string[]
+	 */
+	private const PHP_TAILED_SOURCES = [
+		'wp_debug_log',
+		'php_ini_log',
+		'server_root_error_log',
+		'server_admin_error_log',
+		'server_content_error_log',
+		'server_parent_error_log',
+	];
+
+	/**
+	 * Non-fatal levels aggregated per collect() cycle before transmission.
+	 *
+	 * @var string[]
+	 */
+	private const NON_FATAL_LEVELS = [ 'warning', 'notice', 'deprecated', 'debug' ];
+
+	/**
 	 * ErrorCollector constructor.
 	 *
 	 * @param FileScanner $scanner Discovers known log files.
@@ -50,13 +83,15 @@ class ErrorCollector {
 	 * @param LogParser   $parser  Parses raw text into structured errors.
 	 * @param Client      $client  Ingestion API client.
 	 * @param ErrorQueue  $queue   Local fallback queue.
+	 * @param Config|null $config  Optional configuration (used to skip redundant tailed PHP non-fatals).
 	 */
 	public function __construct(
 		private readonly FileScanner $scanner,
 		private readonly FileTailer $tailer,
 		private readonly LogParser $parser,
 		private readonly Client $client,
-		private readonly ErrorQueue $queue
+		private readonly ErrorQueue $queue,
+		private readonly ?Config $config = null
 	) {
 	}
 
@@ -121,46 +156,163 @@ class ErrorCollector {
 
 	/**
 	 * Scans, tails and parses every known log file, and delivers whatever was found.
+	 * Guarded by an atomic option lock so overlapping WP-Cron / WP-CLI runs do not
+	 * double-tail the same files.
 	 *
-	 * @return int Number of error entries collected.
+	 * @return int Number of error payloads delivered/queued (after aggregation).
 	 */
 	public function collect(): int {
-		$files = $this->scanner->discover();
-		$this->tailer->prune( array_keys( $files ) );
-
-		$payloads = [];
-		foreach ( $files as $path => $source ) {
-			$chunk = $this->tailer->read( $path );
-			if ( null === $chunk || '' === $chunk['text'] ) {
-				continue;
-			}
-
-			foreach ( $this->parser->parse( $chunk['text'] ) as $entry ) {
-				$payloads[] = ErrorPayload::create(
-					$source,
-					$entry['level'],
-					$entry['message'],
-					$entry['file'],
-					$entry['line'],
-					$entry['stack_trace'],
-					[],
-					$entry['occurred_at'],
-					1,
-					$path
-				);
-			}
-		}
-
-		if ( [] === $payloads ) {
+		if ( ! $this->acquire_lock() ) {
 			return 0;
 		}
 
-		$serialized = array_map( static fn ( ErrorPayload $payload ): array => $payload->to_array(), $payloads );
-		foreach ( array_chunk( $serialized, self::BATCH_SIZE ) as $batch ) {
-			$this->deliver( $batch );
+		try {
+			$files = $this->scanner->discover();
+			$this->tailer->prune( array_keys( $files ) );
+
+			$skip_php_non_fatal = null !== $this->config && $this->config->capture_runtime_errors();
+			$payloads           = [];
+			$aggregated         = [];
+			$ordinals           = [];
+
+			foreach ( $files as $path => $source ) {
+				$chunk = $this->tailer->read( $path );
+				if ( null === $chunk || '' === $chunk['text'] ) {
+					continue;
+				}
+
+				foreach ( $this->parser->parse( $chunk['text'] ) as $entry ) {
+					$is_non_fatal = in_array( $entry['level'], self::NON_FATAL_LEVELS, true );
+					if ( $skip_php_non_fatal && $is_non_fatal && in_array( $source, self::PHP_TAILED_SOURCES, true ) ) {
+						continue;
+					}
+
+					if ( $is_non_fatal ) {
+						$agg_key = $source . '|' . $entry['level'] . '|' . ( $entry['file'] ?? '' ) . '|' . ( $entry['line'] ?? '' ) . '|' . self::normalize_for_aggregation( $entry['message'] );
+						if ( ! isset( $aggregated[ $agg_key ] ) ) {
+							$aggregated[ $agg_key ] = [
+								'source'      => $source,
+								'level'       => $entry['level'],
+								'message'     => $entry['message'],
+								'file'        => $entry['file'],
+								'line'        => $entry['line'],
+								'stack_trace' => $entry['stack_trace'],
+								'occurred_at' => $entry['occurred_at'],
+								'occurrences' => 1,
+								'source_file' => $path,
+							];
+						} else {
+							++$aggregated[ $agg_key ]['occurrences'];
+							$entry_ts   = $entry['occurred_at'];
+							$current_ts = $aggregated[ $agg_key ]['occurred_at'];
+							if ( null !== $entry_ts && ( null === $current_ts || $entry_ts > $current_ts ) ) {
+								$aggregated[ $agg_key ]['occurred_at'] = $entry_ts;
+							}
+						}
+						continue;
+					}
+
+					$base_seed            = $source . '|' . $path . '|' . $entry['level'] . '|' . ( $entry['file'] ?? '' ) . '|' . ( $entry['line'] ?? '' ) . '|' . ( $entry['occurred_at'] ?? '' ) . '|' . $entry['message'];
+					$ordinals[ $base_seed ] = ( $ordinals[ $base_seed ] ?? 0 ) + 1;
+					$error_id             = ErrorPayload::uuid5( $base_seed . '|' . $ordinals[ $base_seed ] );
+
+					$payloads[] = ErrorPayload::create(
+						$source,
+						$entry['level'],
+						$entry['message'],
+						$entry['file'],
+						$entry['line'],
+						$entry['stack_trace'],
+						[],
+						$entry['occurred_at'],
+						1,
+						$path,
+						$error_id
+					);
+				}
+			}
+
+			foreach ( $aggregated as $agg_key => $bucket ) {
+				$payloads[] = ErrorPayload::create(
+					$bucket['source'],
+					$bucket['level'],
+					$bucket['message'],
+					$bucket['file'],
+					$bucket['line'],
+					$bucket['stack_trace'],
+					[],
+					$bucket['occurred_at'],
+					$bucket['occurrences'],
+					$bucket['source_file'],
+					ErrorPayload::uuid5( 'agg|' . $agg_key . '|' . ( $bucket['occurred_at'] ?? '' ) . '|' . $bucket['occurrences'] )
+				);
+			}
+
+			if ( [] === $payloads ) {
+				return 0;
+			}
+
+			$serialized = array_map( static fn ( ErrorPayload $payload ): array => $payload->to_array(), $payloads );
+			foreach ( array_chunk( $serialized, self::BATCH_SIZE ) as $batch ) {
+				$this->deliver( $batch );
+			}
+
+			return count( $serialized );
+		} finally {
+			$this->release_lock();
+		}
+	}
+
+	/**
+	 * Attempts to acquire the atomic collector lock option, taking over stale locks.
+	 *
+	 * @return bool
+	 */
+	private function acquire_lock(): bool {
+		if ( ! function_exists( 'add_option' ) ) {
+			return true;
 		}
 
-		return count( $serialized );
+		$now = time();
+		if ( add_option( self::LOCK_OPTION, (string) $now, '', false ) ) {
+			return true;
+		}
+
+		$locked_at = function_exists( 'get_option' ) ? (int) get_option( self::LOCK_OPTION, 0 ) : 0;
+		if ( $now - $locked_at >= self::LOCK_TTL ) {
+			if ( function_exists( 'update_option' ) ) {
+				update_option( self::LOCK_OPTION, (string) $now, false );
+			}
+
+			return true;
+		}
+
+		return false;
+	}
+
+	/**
+	 * Releases the collector lock option.
+	 *
+	 * @return void
+	 */
+	private function release_lock(): void {
+		if ( function_exists( 'delete_option' ) ) {
+			delete_option( self::LOCK_OPTION );
+		}
+	}
+
+	/**
+	 * Normalizes dynamic UUIDs, quoted IDs, and numbers in a message for cycle-local aggregation.
+	 *
+	 * @param string $message Raw parsed message.
+	 *
+	 * @return string
+	 */
+	private static function normalize_for_aggregation( string $message ): string {
+		$normalized = (string) preg_replace( '/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i', '<uuid>', $message );
+		$normalized = (string) preg_replace( '/\b\d+\b/', '<n>', $normalized );
+
+		return strtolower( trim( $normalized ) );
 	}
 
 	/**

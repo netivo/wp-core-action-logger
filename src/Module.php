@@ -287,7 +287,7 @@ class Module {
 				lock_key: 'nt_action_logger_error_worker_lock',
 				deliver_method: 'deliver_errors'
 			);
-			$this->error_collector = new ErrorCollector( new FileScanner(), new FileTailer(), new LogParser(), $this->client, $this->error_queue );
+			$this->error_collector = new ErrorCollector( new FileScanner(), new FileTailer(), new LogParser(), $this->client, $this->error_queue, $config );
 
 			$this->queue->install();
 			$this->worker->register();

@@ -219,18 +219,19 @@ final class ResourcePressureMonitor {
 
 		$peak_mb  = round( $peak_bytes / 1048576, 1 );
 		$limit_mb = round( $limit_bytes / 1048576, 1 );
-		$level    = $percent >= self::MEMORY_ERROR_PERCENT ? 'error' : 'warning';
+		$severity = $percent >= self::MEMORY_ERROR_PERCENT ? 'critical' : 'warning';
 
-		$metadata                    = self::request_metadata();
-		$metadata['pressure_type']   = 'memory';
-		$metadata['memory_peak_mb']  = $peak_mb;
-		$metadata['memory_limit_mb'] = $limit_mb;
-		$metadata['memory_percent']  = $percent;
+		$metadata                      = self::request_metadata();
+		$metadata['pressure_type']     = 'memory';
+		$metadata['pressure_severity'] = $severity;
+		$metadata['memory_peak_mb']    = $peak_mb;
+		$metadata['memory_limit_mb']   = $limit_mb;
+		$metadata['memory_percent']    = $percent;
 
 		$this->sink->dispatch(
 			ErrorPayload::create(
 				'resource_pressure',
-				$level,
+				'warning',
 				sprintf( 'Memory peak reached %.1f%% of limit (%.1f MB / %.1f MB)', $percent, $peak_mb, $limit_mb ),
 				null,
 				null,
@@ -270,17 +271,16 @@ final class ResourcePressureMonitor {
 			return;
 		}
 
-		$metadata                     = self::request_metadata();
-		$metadata['pressure_type']    = 'max_input_vars';
-		$metadata['input_vars_count'] = $count;
-		$metadata['max_input_vars']   = $limit_vars;
-
-		$level = $pct >= self::INPUT_VARS_ERROR_PERCENT ? 'error' : 'warning';
+		$metadata                      = self::request_metadata();
+		$metadata['pressure_type']     = 'max_input_vars';
+		$metadata['pressure_severity'] = $pct >= self::INPUT_VARS_ERROR_PERCENT ? 'critical' : 'warning';
+		$metadata['input_vars_count']  = $count;
+		$metadata['max_input_vars']    = $limit_vars;
 
 		$this->sink->dispatch(
 			ErrorPayload::create(
 				'resource_pressure',
-				$level,
+				'warning',
 				sprintf( 'POST input variables (%d) reached %.0f%% of max_input_vars (%d); form fields may be truncated', $count, $pct, $limit_vars ),
 				null,
 				null,

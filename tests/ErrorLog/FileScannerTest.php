@@ -149,4 +149,17 @@ final class FileScannerTest extends TestCase {
 		self::assertArrayNotHasKey( $default, $found );
 		self::assertSame( 'custom_error_log', $found[ $custom ] ?? null );
 	}
+
+	public function test_deduplicates_identical_files_discovered_under_multiple_sources(): void {
+		$debug_log = WP_CONTENT_DIR . '/debug.log';
+		file_put_contents( $debug_log, '' );
+		// Point php_ini_log at the exact same file via a redundant path segment (or hardlink if supported).
+		$alt_path = WP_CONTENT_DIR . '/uploads/../debug.log';
+		ini_set( 'error_log', $alt_path );
+
+		$found = ( new FileScanner() )->discover();
+
+		self::assertCount( 1, $found );
+		self::assertSame( 'wp_debug_log', $found[ $debug_log ] ?? null );
+	}
 }

@@ -195,4 +195,67 @@ final class CronMonitorTest extends TestCase {
 		self::assertSame( 'object_cache', $dispatched[0]['source'] );
 		self::assertSame( 'error', $dispatched[0]['level'] );
 	}
+
+	public function test_report_suppresses_already_sent_unchanged_action_scheduler_failures(): void {
+		Functions\when( '_get_cron_array' )->justReturn( [] );
+		$sample = [
+			'action_id'     => 42,
+			'hook'          => 'wc_async_webhook',
+			'group'         => 'wc',
+			'attempts'      => 2,
+			'args'          => null,
+			'error_message' => 'Timeout',
+			'logs'          => [ 'Timeout' ],
+			'scheduled_at'  => '2026-12-23T10:00:00+00:00',
+			'failed_at'     => '2026-12-23T10:01:00+00:00',
+		];
+
+		$sent_payloads = [];
+		$client        = $this->createMock( Client::class );
+		$client->expects( self::exactly( 3 ) )
+			->method( 'send_health' )
+			->willReturnCallback(
+				static function ( array $payload ) use ( &$sent_payloads ): DeliveryResult {
+					$sent_payloads[] = $payload;
+
+					return new DeliveryResult( DeliveryResult::DELIVERED );
+				}
+			);
+
+		$monitor = new class( $client, $sample ) extends CronMonitor {
+			/** @param array<string, mixed> $sample */
+			public function __construct( Client $client, private array $sample ) {
+				parent::__construct( $client );
+			}
+
+			/** @param array<string, mixed> $sample */
+			public function setSample( array $sample ): void {
+				$this->sample = $sample;
+			}
+
+			public function collect( ?int $now = null ): array {
+				return [
+					'as_available'       => true,
+					'as_recent_failures' => [ $this->sample ],
+					'reported_at'        => gmdate( 'c', $now ?? time() ),
+				];
+			}
+		};
+
+		// First report sends the sample and remembers its hash.
+		$monitor->report( false );
+		self::assertCount( 1, $sent_payloads[0]['as_recent_failures'] );
+
+		// Expire throttle, keep sample unchanged -> suppressed.
+		$this->options[ CronMonitor::LAST_SENT_OPTION ] = time() - CronMonitor::REPORT_INTERVAL - 5;
+		$monitor->report( false );
+		self::assertCount( 0, $sent_payloads[1]['as_recent_failures'] );
+
+		// Changed attempts/error -> re-sent.
+		$sample['attempts'] = 3;
+		$monitor->setSample( $sample );
+		$this->options[ CronMonitor::LAST_SENT_OPTION ] = time() - CronMonitor::REPORT_INTERVAL - 5;
+		$monitor->report( false );
+		self::assertCount( 1, $sent_payloads[2]['as_recent_failures'] );
+	}
 }

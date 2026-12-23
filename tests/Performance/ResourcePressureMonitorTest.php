@@ -70,17 +70,21 @@ final class ResourcePressureMonitorTest extends TestCase {
 		self::assertEquals( 85.0, $captured[0]['metadata']['memory_percent'] );
 
 		self::assertSame( 'warning', $captured[1]['level'] );
+		self::assertSame( 'warning', $captured[1]['metadata']['pressure_severity'] );
 		self::assertEquals( 93.0, $captured[1]['metadata']['memory_percent'] );
 
-		self::assertSame( 'error', $captured[2]['level'] );
+		self::assertSame( 'warning', $captured[2]['level'] );
+		self::assertSame( 'critical', $captured[2]['metadata']['pressure_severity'] );
 		self::assertEquals( 95.0, $captured[2]['metadata']['memory_percent'] );
 
 		self::assertSame( 'warning', $captured[3]['level'] );
+		self::assertSame( 'warning', $captured[3]['metadata']['pressure_severity'] );
 		self::assertSame( 'max_input_vars', $captured[3]['metadata']['pressure_type'] );
 		self::assertSame( 19, $captured[3]['metadata']['input_vars_count'] );
 		self::assertSame( 20, $captured[3]['metadata']['max_input_vars'] );
 
-		self::assertSame( 'error', $captured[4]['level'] );
+		self::assertSame( 'warning', $captured[4]['level'] );
+		self::assertSame( 'critical', $captured[4]['metadata']['pressure_severity'] );
 		self::assertSame( 'max_input_vars', $captured[4]['metadata']['pressure_type'] );
 		self::assertSame( 20, $captured[4]['metadata']['input_vars_count'] );
 	}

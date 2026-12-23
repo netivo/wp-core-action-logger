@@ -70,6 +70,8 @@ final class ClientTest extends TestCase {
 		self::assertTrue( $args['blocking'] );
 		self::assertSame( 4, $args['timeout'] );
 		self::assertSame( 'Bearer ' . self::KEY, $args['headers']['Authorization'] );
+		self::assertArrayHasKey( 'Idempotency-Key', $args['headers'] );
+		self::assertMatchesRegularExpression( '/^nt-[0-9a-f]{32}$/', $args['headers']['Idempotency-Key'] );
 		self::assertSame( '{"system_type":"wordpress","events":[{"action":"wp_login","entity":{}}]}', $args['body'] );
 		self::assertStringStartsWith( 'netivo-action-logger/', $args['user-agent'] );
 	}

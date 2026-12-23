@@ -44,6 +44,16 @@ class CronMonitor {
 	public const LAST_SENT_OPTION = 'nt_action_logger_health_last_sent';
 
 	/**
+	 * Non-autoloaded option tracking hashes of already-delivered Action Scheduler failure samples.
+	 */
+	public const AS_SENT_OPTION = 'nt_action_logger_as_sent_failures';
+
+	/**
+	 * Maximum Action Scheduler failure hashes remembered for delta suppression.
+	 */
+	private const AS_SENT_LIMIT = 50;
+
+	/**
 	 * Transient throttling object cache failure alerts (seconds).
 	 */
 	public const OC_ERROR_CAP_TRANSIENT = 'nt_action_logger_oc_err_cap';
@@ -117,9 +127,56 @@ class CronMonitor {
 			}
 		}
 
-		$result = $this->client->send_health( $this->collect( $now ) );
+		$snapshot      = $this->collect( $now );
+		$sample_hashes = [];
+		$sent          = [];
+		$raw_sent      = get_option( self::AS_SENT_OPTION, [] );
+		if ( is_array( $raw_sent ) ) {
+			foreach ( $raw_sent as $id => $hash ) {
+				if ( is_string( $hash ) ) {
+					$sent[ (string) $id ] = $hash;
+				}
+			}
+		}
+
+		if ( isset( $snapshot['as_recent_failures'] ) && is_array( $snapshot['as_recent_failures'] ) && [] !== $snapshot['as_recent_failures'] ) {
+			$filtered = [];
+			foreach ( $snapshot['as_recent_failures'] as $sample ) {
+				if ( ! is_array( $sample ) || ! isset( $sample['action_id'] ) ) {
+					continue;
+				}
+				$id                    = (string) $sample['action_id'];
+				$encoded               = wp_json_encode(
+					[
+						'attempts'      => $sample['attempts'] ?? 0,
+						'failed_at'     => $sample['failed_at'] ?? null,
+						'error_message' => $sample['error_message'] ?? null,
+					]
+				);
+				$hash                  = hash( 'sha256', false !== $encoded ? $encoded : '' );
+				$sample_hashes[ $id ]  = $hash;
+
+				if ( ! $force && isset( $sent[ $id ] ) && $sent[ $id ] === $hash ) {
+					continue;
+				}
+				$filtered[] = $sample;
+			}
+			$snapshot['as_recent_failures'] = $filtered;
+		}
+
+		$result = $this->client->send_health( $snapshot );
 		if ( $result->is_delivered() ) {
 			update_option( self::LAST_SENT_OPTION, $now, false );
+			if ( [] !== $sample_hashes ) {
+				foreach ( $sample_hashes as $id => $hash ) {
+					unset( $sent[ $id ] );
+					$sent[ $id ] = $hash;
+				}
+				if ( count( $sent ) > self::AS_SENT_LIMIT ) {
+					$sent = array_slice( $sent, -self::AS_SENT_LIMIT, null, true );
+				}
+				update_option( self::AS_SENT_OPTION, $sent, false );
+			}
 		}
 
 		return $result;

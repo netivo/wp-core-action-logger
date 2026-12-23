@@ -31,6 +31,11 @@ final class ErrorPayload {
 	public const LEVELS = [ 'fatal', 'parse', 'critical', 'error', 'warning', 'notice', 'deprecated', 'debug' ];
 
 	/**
+	 * Fixed DNS namespace UUID used for deterministic RFC 4122 version 5 error IDs.
+	 */
+	private const UUID5_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+
+	/**
 	 * ErrorPayload constructor.
 	 *
 	 * @param string                    $error_id    UUID used by the API to drop duplicate deliveries.
@@ -73,6 +78,7 @@ final class ErrorPayload {
 	 * @param string|null           $occurred_at ISO 8601 UTC timestamp; defaults to now.
 	 * @param int                   $occurrences How many times this already happened before this report.
 	 * @param string|null           $source_file Path of the tailed log file, if any (already relative, or absolute to be stripped).
+	 * @param string|null           $error_id    Optional deterministic UUID (e.g. UUID v5 for tailed entries); defaults to random UUID v4.
 	 *
 	 * @return self
 	 * @throws InvalidArgumentException When the level is unknown.
@@ -87,7 +93,8 @@ final class ErrorPayload {
 		array $metadata = [],
 		?string $occurred_at = null,
 		int $occurrences = 1,
-		?string $source_file = null
+		?string $source_file = null,
+		?string $error_id = null
 	): self {
 		if ( ! in_array( $level, self::LEVELS, true ) ) {
 			throw new InvalidArgumentException( sprintf( 'Unknown error level "%s".', $level ) ); // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- never rendered.
@@ -99,8 +106,12 @@ final class ErrorPayload {
 			? null
 			: (string) Redactor::redact( mb_substr( PathSanitizer::strip_in_text( self::strip_trace_args( $stack_trace ) ), 0, 20000 ) );
 
+		$resolved_id = null !== $error_id && 1 === preg_match( '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i', $error_id )
+			? strtolower( $error_id )
+			: self::uuid4_string();
+
 		return new self(
-			self::uuid4(),
+			$resolved_id,
 			mb_substr( $source, 0, 50 ),
 			null === $source_file ? null : mb_substr( PathSanitizer::strip( $source_file ) ?? '', 0, 255 ),
 			$level,
@@ -152,10 +163,28 @@ final class ErrorPayload {
 	 *
 	 * @return string
 	 */
-	private static function uuid4(): string {
+	public static function uuid4_string(): string {
 		$bytes    = random_bytes( 16 );
 		$bytes[6] = chr( ( ord( $bytes[6] ) & 0x0f ) | 0x40 );
 		$bytes[8] = chr( ( ord( $bytes[8] ) & 0x3f ) | 0x80 );
+
+		return vsprintf( '%s%s-%s-%s-%s-%s%s%s', str_split( bin2hex( $bytes ), 4 ) );
+	}
+
+	/**
+	 * Generates a deterministic RFC 4122 version 5 (SHA-1) UUID from a seed string.
+	 *
+	 * @param string $seed Deterministic input string.
+	 *
+	 * @return string
+	 */
+	public static function uuid5( string $seed ): string {
+		$namespace_hex = str_replace( '-', '', self::UUID5_NAMESPACE );
+		$namespace_bin = hex2bin( $namespace_hex );
+		$hash          = sha1( ( false !== $namespace_bin ? $namespace_bin : '' ) . $seed, true );
+		$bytes         = substr( $hash, 0, 16 );
+		$bytes[6]      = chr( ( ord( $bytes[6] ) & 0x0f ) | 0x50 );
+		$bytes[8]      = chr( ( ord( $bytes[8] ) & 0x3f ) | 0x80 );
 
 		return vsprintf( '%s%s-%s-%s-%s-%s%s%s', str_split( bin2hex( $bytes ), 4 ) );
 	}

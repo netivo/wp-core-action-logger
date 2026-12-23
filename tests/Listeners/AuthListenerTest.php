@@ -55,6 +55,7 @@ final class AuthListenerTest extends ListenerTestCase {
 	 * @param array<string, mixed> $store Backing array.
 	 */
 	private function stubTransients( array &$store ): void {
+		Functions\when( 'wp_using_ext_object_cache' )->justReturn( true );
 		Functions\when( 'get_transient' )->alias(
 			static function ( string $key ) use ( &$store ): mixed {
 				return $store[ $key ] ?? false;
@@ -188,5 +189,41 @@ final class AuthListenerTest extends ListenerTestCase {
 		self::assertCount( 2, $this->sink->events );
 		self::assertSame( 'wp.getUsersBlogs', $this->last()['metadata']['method'] );
 		self::assertSame( 1, $this->last()['metadata']['repeated_attempts'] );
+	}
+
+	public function test_uses_single_bounded_option_when_no_external_object_cache_is_active(): void {
+		$options = [
+			AuthListener::THROTTLE_OPTION => [
+				'expired_bucket' => [ 'start' => time() - 7200, 'n' => 9 ],
+			],
+		];
+		for ( $i = 0; $i < AuthListener::MAX_OPTION_BUCKETS + 5; $i++ ) {
+			$options[ AuthListener::THROTTLE_OPTION ][ 'old_' . $i ] = [ 'start' => time() - 1000 + $i, 'n' => 1 ];
+		}
+
+		Functions\when( 'wp_using_ext_object_cache' )->justReturn( false );
+		Functions\when( 'get_option' )->alias(
+			static function ( string $key, mixed $default = false ) use ( &$options ): mixed {
+				return $options[ $key ] ?? $default;
+			}
+		);
+		Functions\when( 'update_option' )->alias(
+			static function ( string $key, mixed $value ) use ( &$options ): bool {
+				$options[ $key ] = $value;
+
+				return true;
+			}
+		);
+		Functions\when( 'username_exists' )->justReturn( 3 );
+		Functions\when( 'email_exists' )->justReturn( false );
+		Functions\expect( 'set_transient' )->never();
+
+		$this->fire( 'wp_login_failed', 'root', new WP_Error( 'incorrect_password', 'x' ) );
+		$this->fire( 'wp_login_failed', 'root', new WP_Error( 'incorrect_password', 'x' ) );
+
+		self::assertCount( 1, $this->sink->events );
+		self::assertArrayHasKey( AuthListener::THROTTLE_OPTION, $options );
+		self::assertArrayNotHasKey( 'expired_bucket', $options[ AuthListener::THROTTLE_OPTION ] );
+		self::assertLessThanOrEqual( AuthListener::MAX_OPTION_BUCKETS, count( $options[ AuthListener::THROTTLE_OPTION ] ) );
 	}
 }

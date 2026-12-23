@@ -229,6 +229,7 @@ class Client {
 
 	/**
 	 * POSTs one batch to an endpoint, wrapped under the given key, and classifies the outcome.
+	 * Attaches a deterministic `Idempotency-Key` header so retries collapse cleanly on the API.
 	 *
 	 * @param string                                           $endpoint Full ingestion endpoint URL.
 	 * @param string                                           $key      Wrapper key (`events` or `errors`).
@@ -237,28 +238,82 @@ class Client {
 	 * @return DeliveryResult
 	 */
 	private function post( string $endpoint, string $key, array $items ): DeliveryResult {
+		$normalized      = array_values( $items );
+		$idempotency_key = $this->batch_idempotency_key( $key, $normalized );
+
 		return $this->post_json(
 			$endpoint,
 			[
 				'system_type' => 'wordpress',
-				$key          => array_values( $items ),
-			]
+				$key          => $normalized,
+			],
+			[ 'Idempotency-Key' => $idempotency_key ]
 		);
+	}
+
+	/**
+	 * Builds a deterministic `Idempotency-Key` header (<= 64 ASCII chars) from item IDs
+	 * (`event_id` / `error_id`) when present on every item, falling back to a body hash.
+	 *
+	 * @param string                                         $key   Wrapper key (`events` or `errors`).
+	 * @param array<int, array<string, mixed>|object>        $items Normalized batch items.
+	 *
+	 * @return string
+	 */
+	private function batch_idempotency_key( string $key, array $items ): string {
+		$id_field = 'events' === $key ? 'event_id' : 'error_id';
+		$ids      = [];
+		$all_have = [] !== $items;
+
+		foreach ( $items as $item ) {
+			$val = null;
+			if ( is_array( $item ) && isset( $item[ $id_field ] ) && is_string( $item[ $id_field ] ) ) {
+				$val = $item[ $id_field ];
+			} elseif ( is_object( $item ) && isset( $item->{$id_field} ) && is_string( $item->{$id_field} ) ) {
+				$val = $item->{$id_field};
+			}
+
+			if ( null === $val || '' === $val ) {
+				$all_have = false;
+				break;
+			}
+			$ids[] = $val;
+		}
+
+		if ( $all_have ) {
+			sort( $ids, SORT_STRING );
+			$seed = $key . ':' . implode( ',', $ids );
+		} else {
+			$encoded = wp_json_encode( $items );
+			$seed    = $key . ':' . ( false !== $encoded ? $encoded : '' );
+		}
+
+		return 'nt-' . substr( hash( 'sha256', $seed ), 0, 32 );
 	}
 
 	/**
 	 * POSTs one JSON payload to an ingestion endpoint and classifies the HTTP outcome.
 	 *
-	 * @param string               $endpoint Full ingestion endpoint URL.
-	 * @param array<string, mixed> $payload  Serializable JSON body.
+	 * @param string                $endpoint      Full ingestion endpoint URL.
+	 * @param array<string, mixed>  $payload       Serializable JSON body.
+	 * @param array<string, string> $extra_headers Optional additional HTTP headers.
 	 *
 	 * @return DeliveryResult
 	 */
-	private function post_json( string $endpoint, array $payload ): DeliveryResult {
+	private function post_json( string $endpoint, array $payload, array $extra_headers = [] ): DeliveryResult {
 		$body = wp_json_encode( $payload );
 		if ( false === $body ) {
 			return new DeliveryResult( DeliveryResult::REJECTED, null, 'Events could not be encoded as JSON.' );
 		}
+
+		$headers = array_merge(
+			[
+				'Authorization' => 'Bearer ' . $this->config->api_key(),
+				'Content-Type'  => 'application/json',
+				'Accept'        => 'application/json',
+			],
+			$extra_headers
+		);
 
 		$response = wp_remote_post(
 			$endpoint,
@@ -267,11 +322,7 @@ class Client {
 				'timeout'     => $this->config->timeout(),
 				'redirection' => 0,
 				'user-agent'  => 'netivo-action-logger/' . Module::VERSION . '; WordPress/' . get_bloginfo( 'version' ),
-				'headers'     => [
-					'Authorization' => 'Bearer ' . $this->config->api_key(),
-					'Content-Type'  => 'application/json',
-					'Accept'        => 'application/json',
-				],
+				'headers'     => $headers,
 				'body'        => $body,
 				'data_format' => 'body',
 			]

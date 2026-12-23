@@ -147,6 +147,7 @@ final class MemoryProfilerTest extends TestCase {
 		// 82% >= 75% -> dispatched.
 		$profile = $profiler2->record( 78 * 1048576, 82 * 1048576, '100M', 1002.0 );
 		self::assertNotNull( $profile );
+		self::assertMatchesRegularExpression( '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $profile['profile_id'] );
 		self::assertSame( '/checkout/', $profile['url_path'] );
 		self::assertSame( 'pressure', $profile['trigger_reason'] );
 		self::assertSame( 'wp-module', $profile['client_package'] );

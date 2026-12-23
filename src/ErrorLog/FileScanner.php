@@ -111,14 +111,43 @@ class FileScanner {
 			}
 		}
 
-		$result = [];
+		$result          = [];
+		$seen_identities = [];
 		foreach ( $candidates as $path => $source ) {
-			if ( $this->is_readable_file( $path ) ) {
-				$result[ $path ] = $source;
+			if ( ! $this->is_readable_file( $path ) ) {
+				continue;
 			}
+			$identity = $this->file_identity( $path );
+			if ( isset( $seen_identities[ $identity ] ) ) {
+				continue;
+			}
+			$seen_identities[ $identity ] = true;
+			$result[ $path ]              = $source;
 		}
 
 		return $result;
+	}
+
+	/**
+	 * Resolves a stable physical identity for a readable file so symlinks,
+	 * redundant relative paths, and duplicate panel pointers to the same log
+	 * are only tailed once.
+	 *
+	 * @param string $path Readable absolute file path.
+	 *
+	 * @return string
+	 */
+	private function file_identity( string $path ): string {
+		// phpcs:ignore Generic.PHP.NoSilencedErrors.Forbidden -- open_basedir/stat restrictions must not surface as warnings.
+		$stat = @stat( $path );
+		if ( is_array( $stat ) && (int) $stat['ino'] > 0 ) {
+			return (int) $stat['dev'] . ':' . (int) $stat['ino'];
+		}
+
+		// phpcs:ignore Generic.PHP.NoSilencedErrors.Forbidden -- open_basedir restrictions must not surface as warnings.
+		$real = @realpath( $path );
+
+		return 'path:' . strtolower( str_replace( '\\', '/', false !== $real ? $real : $path ) );
 	}
 
 	/**
