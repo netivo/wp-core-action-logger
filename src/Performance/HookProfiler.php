@@ -11,6 +11,8 @@ use Closure;
 use Netivo\Module\ActionLogger\Config;
 use Netivo\Module\ActionLogger\Payload\SqlNormalizer;
 use Netivo\Module\ActionLogger\Transport\Client;
+use Netivo\Module\ActionLogger\Transport\DeliveryResult;
+use Netivo\Module\ActionLogger\Transport\PendingReportBuffer;
 use ReflectionFunction;
 use ReflectionMethod;
 use Throwable;
@@ -424,7 +426,7 @@ class HookProfiler {
 			delete_transient( $result_key );
 
 			if ( $response instanceof WP_Error ) {
-				$this->client->report_hook_profile(
+				$this->send_or_buffer_report(
 					[
 						'request_id'     => $request_id,
 						'success'        => false,
@@ -438,7 +440,7 @@ class HookProfiler {
 
 			$http_code = (int) wp_remote_retrieve_response_code( $response );
 			if ( ! is_array( $result ) ) {
-				$this->client->report_hook_profile(
+				$this->send_or_buffer_report(
 					[
 						'request_id'       => $request_id,
 						'success'          => false,
@@ -455,7 +457,7 @@ class HookProfiler {
 				$result['http_status_code'] = $http_code;
 			}
 
-			$this->client->report_hook_profile( $result );
+			$this->send_or_buffer_report( $result );
 
 			return true;
 		} catch ( Throwable $e ) {
@@ -463,6 +465,37 @@ class HookProfiler {
 
 			return false;
 		}
+	}
+
+	/**
+	 * Sends a hook profile report or buffers it when delivery transiently fails.
+	 *
+	 * @param array<string, mixed> $payload Report payload.
+	 *
+	 * @return void
+	 */
+	private function send_or_buffer_report( array $payload ): void {
+		$delivery = $this->client->report_hook_profile( $payload );
+		if ( ! $delivery->is_delivered() && DeliveryResult::REJECTED !== $delivery->status() ) {
+			( new PendingReportBuffer( 'nt_action_logger_pending_hook_profiles', 50 ) )->push( $payload );
+		}
+	}
+
+	/**
+	 * Flushes buffered hook-profile reports from cron. Never throws.
+	 *
+	 * @param Client $client API client.
+	 *
+	 * @return int Number of reports cleared.
+	 */
+	public static function flush_pending( Client $client ): int {
+		return ( new PendingReportBuffer( 'nt_action_logger_pending_hook_profiles', 50 ) )->flush(
+			static function ( array $payload ) use ( $client ): bool {
+				$delivery = $client->report_hook_profile( $payload );
+
+				return $delivery->is_delivered() || DeliveryResult::REJECTED === $delivery->status();
+			}
+		);
 	}
 
 	/**

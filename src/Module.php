@@ -359,6 +359,10 @@ class Module {
 			$this->dispatcher       = new Dispatcher( $config, $this->queue, $this->client, $this->status );
 			$this->error_dispatcher = new ErrorDispatcher( $config, $this->error_queue, $this->client, $this->status );
 			$this->worker->after_run( [ new CronMonitor( $this->client, $this->error_dispatcher ), 'run' ] );
+			$client = $this->client;
+			$this->worker->after_run( static fn () => SlowRequestMonitor::flush_pending( $client ) );
+			$this->worker->after_run( static fn () => MemoryProfiler::flush_pending( $client ) );
+			$this->worker->after_run( static fn () => HookProfiler::flush_pending( $client ) );
 
 			foreach ( $this->listeners( $this->dispatcher, $config ) as $listener ) {
 				$listener->register();
