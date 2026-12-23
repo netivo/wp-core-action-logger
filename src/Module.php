@@ -86,6 +86,13 @@ class Module {
 	private bool $booted = false;
 
 	/**
+	 * Whether capture was deferred to an active wp-mu-plugin instance.
+	 *
+	 * @var bool
+	 */
+	private bool $deferred_to_mu = false;
+
+	/**
 	 * Local fallback queue.
 	 *
 	 * @var Queue|null
@@ -229,6 +236,9 @@ class Module {
 	 */
 	protected function register_early_fatal_handler(): void {
 		try {
+			if ( $this->is_mu_plugin_active() ) {
+				return;
+			}
 			$early_config = $this->config ?? Config::from_constants_only();
 			if ( ! $early_config->is_active() || ( $early_config->emergency_fatal_cooldown() <= 0 && ! $early_config->capture_runtime_errors() ) ) {
 				return;
@@ -251,6 +261,9 @@ class Module {
 	 */
 	protected function register_early_memory_profiler(): void {
 		try {
+			if ( $this->is_mu_plugin_active() ) {
+				return;
+			}
 			$this->memory_profiler = new MemoryProfiler();
 			$this->memory_profiler->register_early( $this->config );
 		} catch ( Throwable $e ) {
@@ -304,6 +317,22 @@ class Module {
 			add_action( 'init', [ self::class, 'load_translations' ], 1 );
 
 			$this->boot_cli();
+
+			if ( $this->is_mu_plugin_active() ) {
+				$this->deferred_to_mu = true;
+				$this->emergency_reporter?->deactivate();
+				$this->worker->unschedule();
+				$this->error_worker->unschedule();
+				$this->error_collector->unschedule();
+				$this->vitals_remote->unschedule();
+				$this->collection_remote->unschedule();
+				$this->memory_profiler_remote->unschedule();
+				wp_clear_scheduled_hook( FileIntegrityMonitor::HOOK );
+				wp_clear_scheduled_hook( HookProfiler::HOOK );
+				$this->boot_admin();
+
+				return;
+			}
 
 			if ( ! $config->is_active() ) {
 				$this->emergency_reporter?->deactivate();
@@ -523,6 +552,38 @@ class Module {
 	 */
 	public function config(): ?Config {
 		return $this->config;
+	}
+
+	/**
+	 * Whether telemetry capture was deferred to an active wp-mu-plugin instance.
+	 *
+	 * @return bool
+	 */
+	public function is_deferred_to_mu(): bool {
+		return $this->deferred_to_mu;
+	}
+
+	/**
+	 * Checks whether the standalone must-use plugin is active in this request
+	 * so both packages never register duplicate listeners, error monitors, or
+	 * queues on the same site.
+	 *
+	 * @return bool
+	 */
+	protected function is_mu_plugin_active(): bool {
+		$defer = function_exists( 'apply_filters' ) ? (bool) apply_filters( 'netivo_action_logger_defer_to_mu_plugin', true ) : true;
+		if ( ! $defer ) {
+			return false;
+		}
+
+		/** @var string $mu_class */
+		$mu_class = 'Netivo\\ActionLoggerMU\\Plugin';
+		$callback = [ $mu_class, 'is_active_runtime' ];
+		if ( class_exists( $mu_class ) && method_exists( $mu_class, 'is_active_runtime' ) && is_callable( $callback ) ) {
+			return (bool) call_user_func( $callback );
+		}
+
+		return defined( 'NETIVO_ACTION_LOGGER_MU_ACTIVE' ) && (bool) constant( 'NETIVO_ACTION_LOGGER_MU_ACTIVE' );
 	}
 
 	/**

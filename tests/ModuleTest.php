@@ -149,4 +149,67 @@ final class ModuleTest extends TestCase {
 
 		Module::load_translations();
 	}
+
+	public function test_defers_capture_and_unschedules_hooks_when_mu_plugin_is_active(): void {
+		Functions\when( 'did_action' )->justReturn( 1 );
+		$cleared = [];
+		Functions\when( 'wp_clear_scheduled_hook' )->alias(
+			static function ( string $hook ) use ( &$cleared ): bool {
+				$cleared[] = $hook;
+
+				return true;
+			}
+		);
+		Functions\expect( 'wp_schedule_event' )->never();
+
+		$module = new class( self::active_config() ) extends Module {
+			public int $registered = 0;
+
+			protected function is_mu_plugin_active(): bool {
+				return true;
+			}
+
+			protected function listeners( EventSink $sink, Config $config ): array {
+				++$this->registered;
+
+				return [];
+			}
+		};
+
+		self::assertTrue( $module->is_deferred_to_mu() );
+		self::assertNull( $module->dispatcher() );
+		self::assertNull( $module->error_dispatcher() );
+		self::assertSame( 0, $module->registered );
+		self::assertContains( QueueWorker::HOOK, $cleared );
+		self::assertContains( RemoteConfig::HOOK, $cleared );
+		self::assertContains( \Netivo\Module\ActionLogger\ErrorLog\ErrorCollector::HOOK, $cleared );
+	}
+
+	public function test_defer_to_mu_plugin_filter_can_disable_deferral(): void {
+		Functions\when( 'did_action' )->justReturn( 1 );
+		Functions\when( 'wp_next_scheduled' )->justReturn( false );
+		Functions\when( 'wp_schedule_event' )->justReturn( true );
+		Functions\when( 'wp_normalize_path' )->returnArg();
+		Functions\when( 'untrailingslashit' )->alias( static fn ( string $value ): string => rtrim( $value, '/\\' ) );
+		Functions\when( 'content_url' )->alias( static fn ( string $path = '' ): string => 'https://shop.example/wp-content' . $path );
+		Functions\when( 'site_url' )->alias( static fn ( string $path = '' ): string => 'https://shop.example' . $path );
+		Functions\when( 'set_exception_handler' )->justReturn( null );
+		Functions\when( 'apply_filters' )->alias(
+			static fn ( string $hook, mixed $value ): mixed => 'netivo_action_logger_defer_to_mu_plugin' === $hook ? false : $value
+		);
+
+		$module = new class( self::active_config() ) extends Module {
+			protected function listeners( EventSink $sink, Config $config ): array {
+				return [];
+			}
+
+			public function check_mu_active(): bool {
+				return $this->is_mu_plugin_active();
+			}
+		};
+
+		self::assertFalse( $module->check_mu_active() );
+		self::assertFalse( $module->is_deferred_to_mu() );
+		self::assertNotNull( $module->dispatcher() );
+	}
 }

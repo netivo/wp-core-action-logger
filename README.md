@@ -123,6 +123,7 @@ See `docs/architecture/web-vitals.md` in the monorepo for the full design.
 | Filter | Purpose |
 |---|---|
 | `netivo_action_logger_config` | Lowest-priority configuration values |
+| `netivo_action_logger_defer_to_mu_plugin` | Return `false` to disable automatic deferral when `wp-mu-plugin` is active in the same request (default: `true`) |
 | `netivo_action_logger_should_log_event` | `(bool $should_log, EventPayload $event, string $context)` — return `false` to skip non-protected events |
 | `netivo_action_logger_tracked_post_types` | Post types the content listener logs (default: types with an admin UI or a public front end) |
 | `netivo_action_logger_ignored_post_types` | Post types the content listener skips, even when tracked |
