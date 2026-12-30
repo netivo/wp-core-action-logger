@@ -69,7 +69,7 @@ class Module {
 	/**
 	 * Module version, sent in the User-Agent of API requests.
 	 */
-	public const VERSION = '2.3.4';
+	public const VERSION = '2.4.0';
 
 	/**
 	 * Resolved configuration.
