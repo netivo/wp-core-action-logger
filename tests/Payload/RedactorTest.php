@@ -104,5 +104,31 @@ final class RedactorTest extends TestCase {
 		self::assertSame( 'Card [REDACTED] declined', Redactor::redact( 'Card 4111-1111-1111-1111 declined' ) );
 		self::assertSame( 'Ref 4111111111111112 ok', Redactor::redact( 'Ref 4111111111111112 ok' ) );
 		self::assertSame( 'Order 11111111-2222-3333-4444-555555555555 failed', Redactor::redact( 'Order 11111111-2222-3333-4444-555555555555 failed' ) );
+		self::assertSame( 'Cookie: [REDACTED]', Redactor::redact( 'Cookie: wordpress_logged_in=secret' ) );
+		self::assertSame( 'Set-Cookie: [REDACTED]', Redactor::redact( 'Set-Cookie: sid=xyz; HttpOnly' ) );
+		$serialized = serialize(
+			[
+				'password'    => 'my-very-long-secret-value',
+				'api_key'     => 'pass"word"123',
+				'author'      => 'Jane Doe',
+				'post_author' => '42',
+				'tokenizer'   => 'safe-label',
+				'title'       => 'Hello',
+			]
+		);
+		$expected   = serialize(
+			[
+				'password'    => '[REDACTED]',
+				'api_key'     => '[REDACTED]',
+				'author'      => 'Jane Doe',
+				'post_author' => '42',
+				'tokenizer'   => '[REDACTED]',
+				'title'       => 'Hello',
+			]
+		);
+		self::assertSame( $expected, Redactor::redact( $serialized ) );
+		self::assertTrue( Redactor::is_sensitive_key( 'PASSWORD' ) );
+		self::assertTrue( Redactor::is_sensitive_key( 'API_KEY' ) );
+		self::assertTrue( Redactor::is_sensitive_key( 'Set-Cookie' ) );
 	}
 }

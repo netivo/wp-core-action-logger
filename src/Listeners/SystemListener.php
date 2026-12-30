@@ -81,7 +81,7 @@ class SystemListener extends AbstractListener {
 		$this->on( 'upgrader_process_complete', 'upgrade_completed', 10, 2 );
 		$this->on( '_core_updated_successfully', 'core_updated' );
 		$this->on( 'wp_upgrade', 'db_upgraded', 10, 2 );
-		$this->on( 'wp_ajax_edit-theme-plugin-file', 'file_editor_saved', 1 );
+		$this->on( 'wp_ajax_edit-theme-plugin-file', 'file_editor_saved', 1, 0 );
 		$this->on( 'customize_save_after', 'customizer_saved', 10, 1 );
 	}
 

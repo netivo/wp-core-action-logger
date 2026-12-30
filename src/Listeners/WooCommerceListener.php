@@ -190,11 +190,11 @@ class WooCommerceListener extends AbstractListener {
 		$this->on( 'trashed_post', 'post_trashed' );
 		$this->on( 'before_delete_post', 'post_deleted', 10, 2 );
 
-		$this->on( 'woocommerce_update_options', 'settings_save_started' );
+		$this->on( 'woocommerce_update_options', 'settings_save_started', 10, 0 );
 		$this->on( 'updated_option', 'option_updated', 10, 3 );
-		$this->on( 'woocommerce_settings_saved', 'settings_saved' );
-		$this->on( 'woocommerce_updated', 'wc_db_upgraded' );
-		$this->on( 'woocommerce_db_updated', 'wc_db_upgraded' );
+		$this->on( 'woocommerce_settings_saved', 'settings_saved', 10, 0 );
+		$this->on( 'woocommerce_updated', 'wc_db_upgraded', 10, 0 );
+		$this->on( 'woocommerce_db_updated', 'wc_db_upgraded', 10, 0 );
 		$this->on( 'woocommerce_webhook_delivery', 'webhook_delivered', 10, 5 );
 		$this->on( 'woocommerce_before_webhook_object_save', 'webhook_before_save', 10, 1 );
 		$this->on( 'woocommerce_webhook_updated', 'webhook_updated' );

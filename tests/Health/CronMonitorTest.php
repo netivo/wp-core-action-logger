@@ -13,6 +13,7 @@ use Netivo\Module\ActionLogger\Tests\TestCase;
 use Netivo\Module\ActionLogger\Transport\Client;
 use Netivo\Module\ActionLogger\Transport\DeliveryResult;
 use Netivo\Module\ActionLogger\Transport\ErrorSink;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use wpdb;
 
 final class CronMonitorTest extends TestCase {
@@ -44,6 +45,7 @@ final class CronMonitorTest extends TestCase {
 		parent::tearDown();
 	}
 
+	#[RunInSeparateProcess]
 	public function test_collects_overdue_cron_hooks_and_action_scheduler_failures_and_redacts_errors(): void {
 		$now = 1_750_000_000;
 		$this->options[ CronMonitor::LAST_CRON_OPTION ] = gmdate( 'c', $now - 30 );

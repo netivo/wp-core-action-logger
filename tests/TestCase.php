@@ -6,6 +6,7 @@ namespace Netivo\Module\ActionLogger\Tests;
 
 use Brain\Monkey;
 use Mockery\Adapter\Phpunit\MockeryPHPUnitIntegration;
+use Netivo\Module\ActionLogger\Vitals\BotClassifier;
 use PHPUnit\Framework\TestCase as PhpUnitTestCase;
 
 /**
@@ -25,11 +26,13 @@ abstract class TestCase extends PhpUnitTestCase {
 				'sanitize_text_field' => null,
 				'sanitize_key'              => null,
 				'wp_using_ext_object_cache' => false,
+				'wp_cache_delete'           => true,
 			]
 		);
 	}
 
 	protected function tearDown(): void {
+		BotClassifier::reset_cache();
 		Monkey\tearDown();
 		parent::tearDown();
 	}

@@ -21,6 +21,12 @@ final class WooCommerceListenerTest extends ListenerTestCase {
 		$this->listen( WooCommerceListener::class );
 	}
 
+	public function test_registers_zero_arg_hooks_with_zero_accepted_args(): void {
+		foreach ( [ 'woocommerce_update_options', 'woocommerce_settings_saved', 'woocommerce_updated', 'woocommerce_db_updated' ] as $hook ) {
+			$this->assertHookRegistered( $hook, 10, 0 );
+		}
+	}
+
 	private static function order(): WC_Order {
 		return new WC_Order( 501, [ 'total' => '249.00', 'currency' => 'PLN', 'payment_method' => 'przelewy24', 'customer_id' => 33 ] );
 	}

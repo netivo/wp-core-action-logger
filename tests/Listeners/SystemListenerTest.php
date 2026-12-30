@@ -6,6 +6,7 @@ namespace Netivo\Module\ActionLogger\Tests\Listeners;
 
 use Brain\Monkey\Functions;
 use Netivo\Module\ActionLogger\Listeners\SystemListener;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use Plugin_Upgrader;
 use Theme_Upgrader;
 use WP_Theme;
@@ -53,6 +54,7 @@ final class SystemListenerTest extends ListenerTestCase {
 		self::assertSame( [ 'plugin_deleted' ], $this->sink->actions() );
 		self::assertSame( 'WooCommerce', $this->last()['entity']['title'] );
 		self::assertSame( '9.4.0', $this->last()['metadata']['version'] );
+		$this->assertHookRegistered( 'wp_ajax_edit-theme-plugin-file', 1, 0 );
 	}
 
 	public function test_logs_theme_switch_and_deletion(): void {
@@ -63,12 +65,15 @@ final class SystemListenerTest extends ListenerTestCase {
 		self::assertSame( [ 'stylesheet' => [ 'old' => 'twentytwentyfive', 'new' => 'netivo-theme' ] ], $this->sink->events[0]->changes() );
 	}
 
+	#[RunInSeparateProcess]
 	public function test_logs_plugin_update_with_old_and_new_version(): void {
 		if ( ! defined( 'WP_PLUGIN_DIR' ) ) {
 			define( 'WP_PLUGIN_DIR', sys_get_temp_dir() . '/nt-al-plugins' );
 		}
-		if ( ! is_file( WP_PLUGIN_DIR . '/woocommerce/woocommerce.php' ) ) {
+		if ( ! is_dir( WP_PLUGIN_DIR . '/woocommerce' ) ) {
 			mkdir( WP_PLUGIN_DIR . '/woocommerce', 0777, true );
+		}
+		if ( ! is_file( WP_PLUGIN_DIR . '/woocommerce/woocommerce.php' ) ) {
 			file_put_contents( WP_PLUGIN_DIR . '/woocommerce/woocommerce.php', '<?php' );
 		}
 

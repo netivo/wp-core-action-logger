@@ -100,8 +100,6 @@ final class ResourcePressureMonitorTest extends TestCase {
 		Functions\when( 'set_transient' )->justReturn( true );
 		$capped = new ResourcePressureMonitor( Config::from_array( [] ), $sink );
 		$capped->inspect( 95 * 1024 * 1024, '100M', 10, array_fill( 0, 10, 'x' ) );
-
-		self::assertTrue( true );
 	}
 
 	public function test_register_hooks_zero_arg_shutdown_callback_safe_with_wp_empty_string_arg(): void {
@@ -137,7 +135,5 @@ final class ResourcePressureMonitorTest extends TestCase {
 		} finally {
 			$_POST = $previous_post;
 		}
-
-		self::assertTrue( true );
 	}
 }

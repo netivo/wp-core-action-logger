@@ -56,6 +56,8 @@ final class Redactor {
 		'/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s\/@?#]+@/i' => '$1' . self::REDACTED . '@',
 		// Query-string and key-value credential pairs (keeps the parameter name).
 		'/(?<![A-Za-z0-9])((?:[a-z0-9]+[_-])*(?:key|pwd|pass|password|secret|token|auth|signature|sig))=[^\s&#"\'<>]+/i' => '$1=' . self::REDACTED,
+		// Free-text HTTP Cookie / Set-Cookie headers.
+		'/(\b(?:Set-)?Cookie:\s*)[^\r\n]+/i' => '$1' . self::REDACTED,
 	];
 
 	/**
@@ -129,6 +131,9 @@ final class Redactor {
 			$masked = preg_replace( array_keys( self::CONTEXTUAL_PATTERNS ), array_values( self::CONTEXTUAL_PATTERNS ), $masked );
 		}
 		if ( null !== $masked ) {
+			$masked = self::mask_serialized_secrets( $masked );
+		}
+		if ( null !== $masked ) {
 			// Only values decoding to `user:password` are masked, so prose such as "Basic configuration" survives.
 			$masked = preg_replace_callback(
 				self::BASIC_CREDENTIALS,
@@ -150,6 +155,66 @@ final class Redactor {
 
 		// preg_replace() returns null on errors (e.g. invalid UTF-8); fail closed.
 		return null === $masked ? self::REDACTED : $masked;
+	}
+
+	/**
+	 * Replaces string values of sensitive keys inside PHP-serialized payloads
+	 * using exact byte lengths so embedded quotes and arbitrary lengths are handled cleanly.
+	 *
+	 * @param string $value Candidate string.
+	 *
+	 * @return string
+	 */
+	private static function mask_serialized_secrets( string $value ): string {
+		if ( ! str_contains( $value, 's:' ) ) {
+			return $value;
+		}
+
+		$len     = strlen( $value );
+		$out     = '';
+		$cursor  = 0;
+		$red_len = strlen( self::REDACTED );
+
+		while ( $cursor < $len ) {
+			if ( 1 !== preg_match( '/s:(\d+):"/', $value, $key_match, PREG_OFFSET_CAPTURE, $cursor ) ) {
+				$out .= substr( $value, $cursor );
+				break;
+			}
+
+			$key_start = (int) $key_match[0][1];
+			$key_len   = (int) $key_match[1][0];
+			$key_val_s = $key_start + strlen( $key_match[0][0] );
+			$key_end   = $key_val_s + $key_len;
+
+			if ( $key_end + 2 > $len || '";' !== substr( $value, $key_end, 2 ) ) {
+				$out   .= substr( $value, $cursor, $key_val_s - $cursor );
+				$cursor = $key_val_s;
+				continue;
+			}
+
+			$key     = substr( $value, $key_val_s, $key_len );
+			$val_pos = $key_end + 2;
+
+			if (
+				self::is_sensitive_key( $key ) &&
+				1 === preg_match( '/\As:(\d+):"/', substr( $value, $val_pos, 24 ), $val_match )
+			) {
+				$val_len   = (int) $val_match[1];
+				$val_val_s = $val_pos + strlen( $val_match[0] );
+				$val_end   = $val_val_s + $val_len;
+
+				if ( $val_end + 2 <= $len && '";' === substr( $value, $val_end, 2 ) ) {
+					$out   .= substr( $value, $cursor, $val_pos - $cursor ) . 's:' . $red_len . ':"' . self::REDACTED . '";';
+					$cursor = $val_end + 2;
+					continue;
+				}
+			}
+
+			$out   .= substr( $value, $cursor, $val_pos - $cursor );
+			$cursor = $val_pos;
+		}
+
+		return $out;
 	}
 
 	/**

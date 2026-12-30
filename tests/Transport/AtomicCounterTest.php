@@ -63,4 +63,51 @@ final class AtomicCounterTest extends TestCase {
 		self::assertSame( 2, AtomicCounter::increment( 'nt_al_t', 60, 130 ) );
 		self::assertSame( 1, AtomicCounter::increment( 'nt_al_t', 60, 180 ) );
 	}
+
+	public function test_uses_wpdb_upsert_and_handles_throwable_when_no_ext_object_cache(): void {
+		$wpdb = new class() extends \wpdb {
+			public string $options = 'wp_options';
+
+			/** @var array<int, string> */
+			public array $seen_queries = [];
+
+			public function prepare( string $query, mixed ...$args ): string {
+				unset( $args );
+
+				return $query;
+			}
+
+			public function query( string $query ): int {
+				$this->seen_queries[] = $query;
+
+				return 1;
+			}
+
+			public function get_var( string $query ): string {
+				unset( $query );
+
+				return '4';
+			}
+		};
+		$GLOBALS['wpdb'] = $wpdb;
+
+		try {
+			self::assertSame( 4, AtomicCounter::increment( 'nt_al_db', 60, 300 ) );
+			self::assertNotEmpty( $wpdb->seen_queries );
+			self::assertStringContainsString( 'ON DUPLICATE KEY UPDATE', $wpdb->seen_queries[0] );
+
+			$failing = new class() extends \wpdb {
+				public string $options = 'wp_options';
+
+				public function prepare( string $query, mixed ...$args ): string {
+					unset( $query, $args );
+					throw new \RuntimeException( 'db gone' );
+				}
+			};
+			$GLOBALS['wpdb'] = $failing;
+			self::assertSame( 1, AtomicCounter::increment( 'nt_al_db', 60, 300 ) );
+		} finally {
+			unset( $GLOBALS['wpdb'] );
+		}
+	}
 }

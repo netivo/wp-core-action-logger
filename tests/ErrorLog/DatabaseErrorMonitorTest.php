@@ -112,6 +112,5 @@ final class DatabaseErrorMonitorTest extends TestCase {
 		Functions\when( 'get_transient' )->justReturn( DatabaseErrorMonitor::RATE_CAP_LIMIT );
 
 		( new DatabaseErrorMonitor( $sink ) )->inspect();
-		self::assertTrue( true );
 	}
 }

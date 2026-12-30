@@ -212,4 +212,21 @@ final class ModuleTest extends TestCase {
 		self::assertFalse( $module->is_deferred_to_mu() );
 		self::assertNotNull( $module->dispatcher() );
 	}
+
+	public function test_real_listener_registry_includes_core_wordpress_and_woocommerce_listeners(): void {
+		$ref    = new \ReflectionClass( Module::class );
+		$module = $ref->newInstanceWithoutConstructor();
+		$method = $ref->getMethod( 'listeners' );
+		$classes = array_map(
+			static fn ( object $listener ): string => $listener::class,
+			$method->invoke( $module, \Mockery::mock( EventSink::class ), Config::from_array( [] ) )
+		);
+
+		self::assertContains( \Netivo\Module\ActionLogger\Listeners\AuthListener::class, $classes );
+		self::assertContains( \Netivo\Module\ActionLogger\Listeners\ContentListener::class, $classes );
+		self::assertContains( \Netivo\Module\ActionLogger\Listeners\SettingsListener::class, $classes );
+		self::assertContains( \Netivo\Module\ActionLogger\Listeners\SystemListener::class, $classes );
+		self::assertContains( \Netivo\Module\ActionLogger\Listeners\UserListener::class, $classes );
+		self::assertNotContains( \Netivo\Module\ActionLogger\Listeners\WooCommerceListener::class, $classes );
+	}
 }

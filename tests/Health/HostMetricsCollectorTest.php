@@ -17,12 +17,7 @@ final class HostMetricsCollectorTest extends TestCase {
 
 	public function test_collect_returns_well_shaped_array_or_null(): void {
 		$metrics = ( new HostMetricsCollector() )->collect();
-		if ( null === $metrics ) {
-			self::assertNull( $metrics );
-
-			return;
-		}
-
+		self::assertIsArray( $metrics );
 		self::assertArrayHasKey( 'disk_free_bytes', $metrics );
 		self::assertArrayHasKey( 'disk_total_bytes', $metrics );
 		self::assertArrayHasKey( 'opcache_hit_rate', $metrics );
